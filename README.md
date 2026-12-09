@@ -37,3 +37,7 @@ File and command patterns are matched on the machine: paths and commands stay th
 - `lib/`: the code they share. Node 22 or later, no dependencies.
 
 Without `CLAUDEQL_URL` and `CLAUDEQL_TOKEN` the plugin does nothing.
+
+## Licence
+
+MIT. See `LICENSE`.
