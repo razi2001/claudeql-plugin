@@ -1,0 +1,13 @@
+{
+  "name": "claudeql",
+  "owner": {
+    "name": "ClaudeQL"
+  },
+  "plugins": [
+    {
+      "name": "claudeql",
+      "source": "./plugin",
+      "description": "Your agents answer the questions you query them with."
+    }
+  ]
+}

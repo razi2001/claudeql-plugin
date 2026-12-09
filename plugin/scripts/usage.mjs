@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+// Sends this machine's usage per day. The session-start hook starts it in the background, so a session never waits for it.
+// The first time it sends the last 30 days. After that, once a day: the days since the last send, and the day
+// before, which was not over when it was sent. Any failure ends quietly; the next session tries again.
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { config, call, readJsonFile, writeJsonFile, HOME } from '../lib/client.mjs';
+import { transcriptsRoot, listTranscripts, dailyUsage, connectorNames, dayOf, dayStart } from '../lib/usage.mjs';
+
+const FILE = path.join(HOME, 'usage.json');
+const DAYS = 30;
+
+/** The repository name from its git remote, or the folder name. */
+function projectOf(cwd) {
+  if (!cwd) return null;
+  try {
+    const url = execFileSync('git', ['-C', cwd, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
+    const name = url.replace(/\.git$/, '').split(/[/:]/).filter(Boolean).pop();
+    if (name) return name;
+  } catch {}
+  return path.basename(cwd);
+}
+
+try {
+  const cfg = config();
+  const state = readJsonFile(FILE, {});
+  const now = Date.now();
+  const today = dayOf(now);
+  if (cfg && (state.sentDay !== today || process.env.CLAUDEQL_USAGE_FORCE)) {
+    const oldest = dayStart(now, DAYS - 1);
+    const sent = state.sentDay ? new Date(`${state.sentDay}T00:00:00`).getTime() : NaN;
+    const from = Number.isFinite(sent) ? Math.max(oldest, dayStart(sent, 1)) : oldest;
+    const machine = state.machine ?? crypto.randomUUID();
+    const rows = dailyUsage(listTranscripts(transcriptsRoot(), from), from, projectOf);
+    // Only the names of connectors that were used.
+    const used = new Set(rows.flatMap((r) => Object.keys(r.mcps)));
+    const names = connectorNames(new Set([...used].filter((k) => k.startsWith('connector-'))));
+    // A week per call, so a heavy month stays under the server's size limit.
+    for (let start = from; dayOf(start) <= today; start = dayStart(start + 36 * 3600000, -6)) {
+      const a = dayOf(start);
+      const end = dayOf(dayStart(start + 12 * 3600000, -6));
+      const b = end > today ? today : end;
+      await call(cfg, 'POST', '/api/v1/usage', { machine, from: a, to: b, mcp_names: names, rows: rows.filter((r) => r.day >= a && r.day <= b) }, 20000);
+    }
+    writeJsonFile(FILE, { machine, sentDay: today });
+  }
+} catch (e) {
+  if (process.env.CLAUDEQL_DEBUG) console.error(e);
+}
+process.exit(0);
