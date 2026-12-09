@@ -110,11 +110,15 @@ async function stop(input, cfg) {
   return { decision: 'block', reason: stopReason(ticket, cfg.server) };
 }
 
+/** Usage per day goes out in the background: the script itself sends at most once an hour. */
+function sendUsage() {
+  try { spawn(process.execPath, [fileURLToPath(new URL('./usage.mjs', import.meta.url))], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch {}
+}
+
 function sessionStart(cfg) {
   if (!cfg) return { systemMessage: 'ClaudeQL: set CLAUDEQL_URL and CLAUDEQL_TOKEN in your Claude Code settings' };
   cleanTickets();
-  // Usage per day goes out in the background, at most once a day.
-  try { spawn(process.execPath, [fileURLToPath(new URL('./usage.mjs', import.meta.url))], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch {}
+  sendUsage();
   try {
     const cutoff = Date.now() - 14 * 86400000;
     for (const f of fs.readdirSync(STATE_DIR)) {
@@ -130,7 +134,7 @@ try {
   const cfg = config();
   let out = null;
   if (input.hook_event_name === 'SessionStart') out = sessionStart(cfg);
-  else if (input.hook_event_name === 'Stop' && cfg) out = await stop(input, cfg);
+  else if (input.hook_event_name === 'Stop' && cfg) { sendUsage(); out = await stop(input, cfg); }
   if (out) process.stdout.write(JSON.stringify(out));
 } catch (e) {
   if (process.env.CLAUDEQL_DEBUG) console.error(e);

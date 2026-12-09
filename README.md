@@ -11,19 +11,19 @@ By hand: merge this into `~/.claude/settings.json`, with the token ClaudeQL give
 ```json
 {
   "env": { "CLAUDEQL_URL": "https://api.claudeql.com", "CLAUDEQL_TOKEN": "your token" },
-  "extraKnownMarketplaces": { "claudeql": { "source": { "source": "github", "repo": "razi2001/claudeql-plugin" } } },
+  "extraKnownMarketplaces": { "claudeql": { "source": { "source": "github", "repo": "razi2001/claudeql-plugin" }, "autoUpdate": true } },
   "enabledPlugins": { "claudeql@claudeql": true },
   "permissions": { "allow": ["mcp__plugin_claudeql_claudeql__questions", "mcp__plugin_claudeql_claudeql__answer"] }
 }
 ```
 
-The last line lets the agent answer without a permission question each time.
+`autoUpdate` keeps the plugin current. The last line lets the agent answer without a permission question each time.
 
 ## What leaves your machine
 
 - The agent's answers to your team's questions, with a theme.
 - Counts of each task: tool calls, errors, tokens, minutes, skills and MCP servers used.
-- Once a day, usage per day and project: tokens by model, sessions, active minutes, tool calls, skills and MCP servers.
+- About once an hour while you work, usage per day and project: tokens by model, sessions, active minutes, tool calls, skills and MCP servers.
 
 File and command patterns are matched on the machine: paths and commands stay there. No prompts, code or transcripts are sent. Things that look like secrets or emails are removed from answers first (`lib/core.mjs`).
 

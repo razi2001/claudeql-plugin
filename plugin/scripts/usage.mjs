@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Sends this machine's usage per day. The session-start hook starts it in the background, so a session never waits for it.
-// The first time it sends the last 30 days. After that, once a day: the days since the last send, and the day
+// Sends this machine's usage per day. The hook starts it in the background at session start and at the end of a task,
+// so a session never waits for it. The first time it sends the last 30 days. After that, at most once an hour:
+// today, the days since the last send, and the day
 // before, which was not over when it was sent. A new server or token starts over, so a machine that moves to another
 // workspace sends its 30 days there too. Any failure ends quietly; the next session tries again.
 import path from 'node:path';
@@ -11,6 +12,7 @@ import { transcriptsRoot, listTranscripts, dailyUsage, connectorNames, dayOf, da
 
 const FILE = path.join(HOME, 'usage.json');
 const DAYS = 30;
+const EVERY = 3600000;
 
 /** The repository name from its git remote, or the folder name. */
 function projectOf(cwd) {
@@ -32,7 +34,7 @@ ${cfg.token}`).digest('hex').slice(0, 16) : null;
   const state = saved.to === to || (!saved.to && !saved.sentDay) ? saved : { machine: saved.machine };
   const now = Date.now();
   const today = dayOf(now);
-  if (cfg && (state.sentDay !== today || process.env.CLAUDEQL_USAGE_FORCE)) {
+  if (cfg && (state.sentDay !== today || now - (state.sentAt ?? 0) >= EVERY || process.env.CLAUDEQL_USAGE_FORCE)) {
     const oldest = dayStart(now, DAYS - 1);
     const sent = state.sentDay ? new Date(`${state.sentDay}T00:00:00`).getTime() : NaN;
     const from = Number.isFinite(sent) ? Math.max(oldest, dayStart(sent, 1)) : oldest;
@@ -48,7 +50,7 @@ ${cfg.token}`).digest('hex').slice(0, 16) : null;
       const b = end > today ? today : end;
       await call(cfg, 'POST', '/api/v1/usage', { machine, from: a, to: b, mcp_names: names, rows: rows.filter((r) => r.day >= a && r.day <= b) }, 20000);
     }
-    writeJsonFile(FILE, { machine, sentDay: today, to });
+    writeJsonFile(FILE, { machine, sentDay: today, sentAt: now, to });
   }
 } catch (e) {
   if (process.env.CLAUDEQL_DEBUG) console.error(e);
