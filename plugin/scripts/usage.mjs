@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Sends this machine's usage per day. The session-start hook starts it in the background, so a session never waits for it.
 // The first time it sends the last 30 days. After that, once a day: the days since the last send, and the day
-// before, which was not over when it was sent. Any failure ends quietly; the next session tries again.
+// before, which was not over when it was sent. A new server or token starts over, so a machine that moves to another
+// workspace sends its 30 days there too. Any failure ends quietly; the next session tries again.
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -24,7 +25,11 @@ function projectOf(cwd) {
 
 try {
   const cfg = config();
-  const state = readJsonFile(FILE, {});
+  const saved = readJsonFile(FILE, {});
+  const to = cfg ? crypto.createHash('sha256').update(`${cfg.url}
+${cfg.token}`).digest('hex').slice(0, 16) : null;
+  // Sent somewhere else before: the day it was sent does not count here. The machine keeps its id.
+  const state = saved.to === to || (!saved.to && !saved.sentDay) ? saved : { machine: saved.machine };
   const now = Date.now();
   const today = dayOf(now);
   if (cfg && (state.sentDay !== today || process.env.CLAUDEQL_USAGE_FORCE)) {
@@ -43,7 +48,7 @@ try {
       const b = end > today ? today : end;
       await call(cfg, 'POST', '/api/v1/usage', { machine, from: a, to: b, mcp_names: names, rows: rows.filter((r) => r.day >= a && r.day <= b) }, 20000);
     }
-    writeJsonFile(FILE, { machine, sentDay: today });
+    writeJsonFile(FILE, { machine, sentDay: today, to });
   }
 } catch (e) {
   if (process.env.CLAUDEQL_DEBUG) console.error(e);

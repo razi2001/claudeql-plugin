@@ -1,6 +1,6 @@
 {
   "name": "claudeql",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Your agents answer the questions you query them with, after the tasks that match. The answers show what to fix in your skills, docs and tickets.",
   "license": "MIT",
   "author": {

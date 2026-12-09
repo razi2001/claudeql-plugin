@@ -6,20 +6,18 @@ The part of [ClaudeQL](https://app.claudeql.com) that runs on a developer's mach
 
 The quick way: in ClaudeQL, open Home and click **Connect**. It opens Claude with the setup typed in.
 
-By hand:
+By hand: merge this into `~/.claude/settings.json`, with the token ClaudeQL gives you, then restart Claude Code. It installs the plugin when it starts.
 
-1. In `~/.claude/settings.json`, add the two keys ClaudeQL gives you:
+```json
+{
+  "env": { "CLAUDEQL_URL": "https://api.claudeql.com", "CLAUDEQL_TOKEN": "your token" },
+  "extraKnownMarketplaces": { "claudeql": { "source": { "source": "github", "repo": "razi2001/claudeql-plugin" } } },
+  "enabledPlugins": { "claudeql@claudeql": true },
+  "permissions": { "allow": ["mcp__plugin_claudeql_claudeql__questions", "mcp__plugin_claudeql_claudeql__answer"] }
+}
+```
 
-   ```json
-   { "env": { "CLAUDEQL_URL": "https://api.claudeql.com", "CLAUDEQL_TOKEN": "your token" } }
-   ```
-
-2. Add the plugin, then restart Claude Code:
-
-   ```sh
-   claude plugin marketplace add razi2001/claudeql-plugin
-   claude plugin install claudeql@claudeql
-   ```
+The last line lets the agent answer without a permission question each time.
 
 ## What leaves your machine
 
