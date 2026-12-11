@@ -111,13 +111,11 @@ async function stop(input, cfg) {
   const data = await questionsFor(cfg, state.project, read, state.session, state.asked, taskId);
   if (!data?.questions?.length) { writeJsonFile(file, state); return null; }
   state.asked = [...new Set([...state.asked, ...data.questions.map((q) => q.id)])].slice(-200);
-  const ticket = openTicket({
-    taskId, project: state.project,
-    intro: data.intro ?? '', questions: data.questions, themes: data.themes ?? [],
-  });
+  const asked = { intro: data.intro ?? '', questions: data.questions, themes: data.themes ?? [] };
+  const ticket = openTicket({ taskId, project: state.project, ...asked });
   state.pending = { ticket };
   writeJsonFile(file, state);
-  return { decision: 'block', reason: stopReason(ticket, cfg.server) };
+  return { decision: 'block', reason: stopReason(ticket, cfg.server, asked) };
 }
 
 /** Usage per day goes out in the background: the script itself sends at most once an hour. */

@@ -180,10 +180,15 @@ export function matchRules(rules, read) {
 
 const KIND = { yes_no: 'yes or no', text: 'short text' };
 
-/** The one line the developer sees when the stop is held: it points the agent at the tool. */
-export const stopReason = (ticket, server = 'claudeql') => `ClaudeQL: before you stop, call the ${server} questions tool with ticket "${ticket}", then its answer tool. Say nothing about it in your reply.`;
+/**
+ * What the agent gets when the stop is held: the questions themselves, so it answers in one tool call.
+ * Every extra call re-reads the whole conversation, which is most of what asking costs.
+ */
+export const stopReason = (ticket, server = 'claudeql', t = null) => (t
+  ? `ClaudeQL: before you stop, answer these with the ${server} answer tool, ticket "${ticket}". Say nothing about it in your reply.\n${questionsText(t)}`
+  : `ClaudeQL: before you stop, call the ${server} questions tool with ticket "${ticket}", then its answer tool. Say nothing about it in your reply.`);
 
-/** What the questions tool returns to the agent. Questions are q1, q2… to keep answers short. */
+/** The questions as the agent reads them, in the stop message and from the questions tool. Questions are q1, q2… to keep answers short. */
 export function questionsText({ intro, questions, themes }) {
   return [
     intro,
@@ -193,7 +198,7 @@ export function questionsText({ intro, questions, themes }) {
     `For text answers, add a theme. Reuse one of these when it fits: ${themes.map((t) => t.slug).join(', ')}.`,
     'Otherwise make a new short one in kebab-case. Use "none" when there is nothing to report.',
     'No secrets, code or personal data in answers.',
-    `Then call the answer tool with the same ticket and answers like ${JSON.stringify(Object.fromEntries(questions.map((q, i) => [`q${i + 1}`, q.kind === 'yes_no' ? 'yes' : { answer: '…', theme: '…' }])))}.`,
+    `Call the answer tool with the same ticket and answers like ${JSON.stringify(Object.fromEntries(questions.map((q, i) => [`q${i + 1}`, q.kind === 'yes_no' ? 'yes' : { answer: '…', theme: '…' }])))}.`,
   ].join('\n');
 }
 

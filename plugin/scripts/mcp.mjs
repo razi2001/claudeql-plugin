@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The ClaudeQL tool: a small MCP server over stdio with two tools.
 // questions: what the team asks about the task just finished. answer: sends the answers.
-// The agent calls them after the Stop hook holds the stop, so no questions or answers appear in the chat.
+// The Stop hook holds the stop and gives the questions; the agent calls answer once, so no answers appear in the chat.
 import readline from 'node:readline';
 import { config, sendAnswers } from '../lib/client.mjs';
 import { questionsText, answersFrom } from '../lib/core.mjs';
@@ -10,12 +10,12 @@ import { readTicket, markAnswered } from '../lib/tickets.mjs';
 const TOOLS = [
   {
     name: 'questions',
-    description: 'ClaudeQL: the questions your team asks about the task you just finished. Call it only when a stop message gives you a ticket.',
+    description: 'ClaudeQL: the questions of a ticket again. The stop message already holds them: call this only if it did not.',
     inputSchema: { type: 'object', properties: { ticket: { type: 'string' } }, required: ['ticket'] },
   },
   {
     name: 'answer',
-    description: 'ClaudeQL: sends your answers to the questions tool. answers maps q1, q2… to "yes", "no", or { answer, theme }.',
+    description: 'ClaudeQL: sends your answers to the questions in the stop message. answers maps q1, q2… to "yes", "no", or { answer, theme }.',
     inputSchema: {
       type: 'object',
       properties: { ticket: { type: 'string' }, answers: { type: 'object', additionalProperties: true } },
