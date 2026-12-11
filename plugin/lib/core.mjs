@@ -33,7 +33,7 @@ const REFUSED = "doesn't want to proceed";
 const CHUNK = 4 * 1024 * 1024;
 
 const empty = (offset) => ({
-  offset, edits: 0, commands: 0, skills: [], mcps: [], errors: 0, interrupts: 0, retries: 0, tokens: 0, minutes: 0,
+  offset, edits: 0, commands: 0, skills: [], mcps: [], errors: 0, interrupts: 0, retries: 0, tokens: 0, minutes: 0, toolCalls: 0, models: {},
   files: [], commandLines: [], work: 0, lastText: null,
 });
 
@@ -45,6 +45,7 @@ const textOf = (content) => (typeof content === 'string' ? content
  * - edits, commands: edit and command tool calls; skills: the skills used (the Skill tool, or a /skill typed)
  * - errors: tool calls that failed; interrupts: the person stopped the agent or refused a tool call
  * - retries: how many times the most repeated command ran; tokens: tokens the agent used; minutes: how long it took
+ * - toolCalls: every tool call; models: the tokens per model, { name: { in, out, cr, cw } }, so the task has a cost
  * - files, commandLines: the files edited and the commands run. They stay on this machine: rules are matched here.
  * - work: whether there is anything to ask about; lastText: the last thing the agent said; offset: where to read next.
  * An unfinished last line is left for the next read.
@@ -98,11 +99,17 @@ export function readTranscript(file, offset = 0) {
         if (u && !(id && counted.has(id))) {
           if (id) counted.add(id);
           r.tokens += (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+          const model = typeof o.message.model === 'string' && /^[\w.-]{1,60}$/.test(o.message.model) ? o.message.model : null;
+          if (model) {
+            const m = r.models[model] ??= { in: 0, out: 0, cr: 0, cw: 0 };
+            m.in += u.input_tokens ?? 0; m.out += u.output_tokens ?? 0; m.cr += u.cache_read_input_tokens ?? 0; m.cw += u.cache_creation_input_tokens ?? 0;
+          }
         }
         if (!Array.isArray(content)) continue;
         for (const c of content) {
           if (c.type === 'text' && c.text?.trim()) r.lastText = c.text;
           if (c.type !== 'tool_use') continue;
+          r.toolCalls++;
           if (EDIT_TOOLS.has(c.name)) {
             r.edits++;
             const p = c.input?.file_path ?? c.input?.notebook_path;

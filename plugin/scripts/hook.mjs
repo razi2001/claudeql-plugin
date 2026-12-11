@@ -34,7 +34,7 @@ function projectOf(cwd) {
  * only counts and the ids of the rules that matched are sent: never a path or a command.
  * Offline or revoked: none, and the agent stops as usual.
  */
-async function questionsFor(cfg, project, read, session, asked) {
+async function questionsFor(cfg, project, read, session, asked, task) {
   try {
     let matched = [];
     if (read.files.length || read.commandLines.length) {
@@ -50,6 +50,9 @@ async function questionsFor(cfg, project, read, session, asked) {
       s_errors: String(session.errors), s_retries: String(session.retries), s_interrupts: String(session.interrupts),
       s_tokens: String(session.tokens), s_minutes: String(sessionMinutes(session)), s_matched: session.matched.join(','),
       asked: asked.join(','),
+      // One record per task: its id, and its tokens per model so the server can price it. Counts only.
+      task, tool_calls: String(read.toolCalls),
+      models: Object.entries(read.models).slice(0, 8).map(([name, m]) => [name, m.in, m.out, m.cr, m.cw].join(':')).join(';'),
     });
     return await call(cfg, 'GET', `/api/v1/questions?${q}`, null, 3000);
   } catch {
@@ -97,12 +100,14 @@ async function stop(input, cfg) {
   }
   if (input.stop_hook_active || !read.work) { writeJsonFile(file, state); return null; }
 
-  const data = await questionsFor(cfg, state.project, read, state.session, state.asked);
-  if (!data?.questions?.length) { writeJsonFile(file, state); return null; }
+  // Every stretch of work is a task, asked about or not.
   state.tasks += 1;
+  const taskId = `${input.session_id}:${state.tasks}`;
+  const data = await questionsFor(cfg, state.project, read, state.session, state.asked, taskId);
+  if (!data?.questions?.length) { writeJsonFile(file, state); return null; }
   state.asked = [...new Set([...state.asked, ...data.questions.map((q) => q.id)])].slice(-200);
   const ticket = openTicket({
-    taskId: `${input.session_id}:${state.tasks}`, project: state.project,
+    taskId, project: state.project,
     intro: data.intro ?? '', questions: data.questions, themes: data.themes ?? [],
   });
   state.pending = { ticket };
