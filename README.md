@@ -23,6 +23,7 @@ By hand: merge this into `~/.claude/settings.json`, with the token ClaudeQL give
 
 - The agent's answers to your team's questions, with a theme.
 - Counts of each task: tool calls, errors, tokens per model, minutes, skills and MCP servers used.
+- When a task was asked questions: the tokens that answering took, so your team sees what asking costs.
 - About once an hour while you work, usage per day and project: tokens by model, sessions, active minutes, tool calls, skills and MCP servers.
 
 File and command patterns are matched on the machine: paths and commands stay there. No prompts, code or transcripts are sent. Things that look like secrets or emails are removed from answers first (`lib/core.mjs`).

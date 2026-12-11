@@ -91,6 +91,11 @@ async function stop(input, cfg) {
     closeTicket(ticket);
     // The stop right after ours. If the tool was not used, the reply may hold an answer block. Never ask again from here.
     if (input.stop_hook_active) {
+      // What answering cost: the tokens of the turn we caused, per model. Counts only.
+      if (t && read.tokens) {
+        await call(cfg, 'POST', '/api/v1/asked', { task_id: t.taskId, tokens: read.tokens,
+          models: Object.entries(read.models).slice(0, 8).map(([name, m]) => [name, m.in, m.out, m.cr, m.cw].join(':')).join(';') }).catch(() => {});
+      }
       if (t && !t.answered) {
         const answers = parseAnswers(input.last_assistant_message ?? read.lastText, t.questions.map((q) => q.id));
         if (answers?.length) await sendAnswers(cfg, { task_id: t.taskId, project: t.project, agent: 'claude-code', at: new Date().toISOString(), answers });
