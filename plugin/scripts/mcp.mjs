@@ -55,7 +55,7 @@ w: width out of 12: 3, 4, 6, 8 or 12. A SHOW line with no LAST follows the perio
   },
   {
     name: 'save_campaign',
-    description: `ClaudeQL: creates a campaign, or with an id replaces its name or items. A new campaign starts paused, and changing the items of a deployed one pauses it: a person deploys it on its page.
+    description: `ClaudeQL: creates a campaign, or with an id replaces its name or items. A campaign collects only from runs after it is deployed, never from past runs. A new campaign starts paused, and changing the items of a deployed one pauses it: a person deploys it on its page.
 items: up to 12. A question is { ql: 'ASK yes/no "Did the tests pass?" WHEN command ~ "npm test" EVERY 3 TASKS' }; ASK text "…" for a written answer.
 A measure is { metric, when }: metric from the campaigns tool, when like 'errors >= 1 AND skill = "deploy"' or left out for every task.
 WHEN conditions: edits, commands, tool_calls, errors, retries, tokens, minutes (>= n); files ~ "glob"; command ~ "text"; skill or skill = "name"; mcp or mcp = "name"; interrupted. Pace: EVERY n TASKS, CHANCE n%, COOLDOWN 4h.
@@ -134,7 +134,7 @@ async function callTool(name, args = {}) {
 async function handle(msg) {
   const { id, method, params } = msg;
   if (method === 'initialize') {
-    return { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'claudeql', version: '0.8.0' } };
+    return { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'claudeql', version: '0.8.1' } };
   }
   if (method === 'tools/list') return { tools: TOOLS };
   if (method === 'tools/call') return callTool(params?.name, params?.arguments);

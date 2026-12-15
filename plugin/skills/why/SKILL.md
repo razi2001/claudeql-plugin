@@ -41,4 +41,9 @@ Two splits at most. Filters: `project`, `person`, `team`, `model`, `skill`, `mcp
 
 ## What ClaudeQL cannot tell you
 
-It holds counts and names only: no prompts, code, file paths or commands. It cannot say what a task was about. If the person needs the reason and the numbers do not give it, say so and offer a campaign that asks the agents (the `campaign` skill).
+It holds counts and names only: no prompts, code, file paths or commands. It cannot say what a task was about.
+
+When the numbers do not give the reason, say so. Then offer what fits the period the person asked about:
+
+- **A past period.** A campaign cannot explain it. A campaign collects from the runs after a person deploys it, and it never reaches runs that already happened. Do not offer one as a way to explain the past. The only record of past work is the Claude Code transcripts on the person's own machine. Offer to read those, if you can read files here.
+- **From now on.** Offer a campaign that measures the skill or asks the agents why (the `campaign` skill). Say that it starts to collect when a person deploys it.

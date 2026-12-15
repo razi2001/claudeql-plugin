@@ -7,6 +7,8 @@ description: Make or change a ClaudeQL campaign from a sentence, such as "ask ag
 
 A campaign is a set of data to collect from agent runs. It holds up to 12 items. An item is a question the agent answers when it stops, or a measure counted on every run that matches.
 
+A campaign collects from the runs after a person deploys it. It never reaches runs that already happened, so it cannot explain a past day or week. If the person asks about the past, say this before you make anything.
+
 ## Steps
 
 1. **Look first.** Call the `campaigns` tool. It lists every campaign with its items and the metrics a measure can count. If a campaign already covers the subject, change it; do not make a second one.
