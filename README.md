@@ -21,11 +21,14 @@ By hand: merge this into `~/.claude/settings.json`, with the token ClaudeQL give
 
 ## Boards, campaigns and questions from Claude
 
-Three skills let you work with your data from a Claude Code session:
+Four skills let you work with your data from a Claude Code session:
 
 - `/claudeql:board` makes or changes a board from a sentence, such as "a board of what each skill costs".
 - `/claudeql:campaign` makes or changes a campaign. A campaign Claude makes or changes is paused: you deploy it on its page.
-- `/claudeql:why` answers a question from the data in the chat, such as "which skill costs the most?".
+- `/claudeql:why` answers a question from the data in the chat, such as "which skill costs the most?". When the data cannot tell, it says so and offers a campaign.
+- `/claudeql:review` looks at your usage without a precise question and comes back with three findings and a decision for each.
+
+A campaign can have a goal: a number of runs to collect. Its page shows a bar that fills to the goal. When it is full, you are told at the start of a session, and "Ask Claude" on the page opens Claude Code with the question typed in.
 
 They use five more tools of the plugin: `query`, `boards`, `save_board`, `campaigns` and `save_campaign`. These are off until you turn on **Agent access** for the machine, on your page in ClaudeQL.
 

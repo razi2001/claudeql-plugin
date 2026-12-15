@@ -13,8 +13,9 @@ A campaign collects from the runs after a person deploys it. It never reaches ru
 
 1. **Look first.** Call the `campaigns` tool. It lists every campaign with its items and the metrics a measure can count. If a campaign already covers the subject, change it; do not make a second one.
 2. **Write the items.** Keep them few: two or three measures and one or two questions cover most subjects.
-3. **Save.** Call `save_campaign` with `name` and `items`. To change a campaign, send its `id` and the whole new list. Send each item you keep with its `id`, or its data is lost.
-4. **Answer.** A new campaign starts paused, and changing the items of a deployed campaign pauses it. Give the link and say that a person deploys it there. You cannot deploy a campaign.
+3. **Set a goal.** The goal is how many runs to collect before the data is worth reading. Ask the person, and propose a number: 20 for one skill or server, 50 for a project or team. A skill used twice a week needs a smaller goal or a longer wait: say how long the goal will take at the current rate, from `SHOW uses BY skill` or `SHOW sessions BY project`.
+4. **Save.** Call `save_campaign` with `name`, `goal` and `items`. To change a campaign, send its `id` and the whole new list. Send each item you keep with its `id`, or its data is lost.
+5. **Answer.** A new campaign starts paused, and changing the items of a deployed campaign pauses it. Give the link and say that a person deploys it there. You cannot deploy a campaign. Say what happens next: the page shows a bar that fills to the goal, the person is told at the start of a session when it is full, and "Ask Claude" on the page brings the results back to a session.
 
 If a tool says agent access is off, give the person the link from the message and stop.
 
@@ -61,6 +62,7 @@ Questions cost the agent a turn, so pace them: `EVERY 3 TASKS`, `CHANCE 25%`, `C
 ```json
 {
   "name": "deploy skill",
+  "goal": 20,
   "items": [
     { "metric": "tokens", "when": "skill = \"deploy\"" },
     { "metric": "errors", "when": "skill = \"deploy\"" },

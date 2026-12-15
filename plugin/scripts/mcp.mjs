@@ -50,8 +50,8 @@ w: width out of 12: 3, 4, 6, 8 or 12. A SHOW line with no LAST follows the perio
   },
   {
     name: 'campaigns',
-    description: 'ClaudeQL: lists the campaigns with what each collects: questions as ASK lines, measures with their WHEN, and the metrics a measure can count.',
-    inputSchema: { type: 'object', properties: {} },
+    description: 'ClaudeQL: with no id, lists the campaigns: what each collects, how many runs it has against its goal, and the metrics a measure can count. With an id, returns what that campaign collected: the figures of each measure, the rate or themes of each question, and the latest written answers.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' }, days: { type: 'number', description: 'The period of the results: 7, 30 or 90.' } } },
   },
   {
     name: 'save_campaign',
@@ -59,10 +59,11 @@ w: width out of 12: 3, 4, 6, 8 or 12. A SHOW line with no LAST follows the perio
 items: up to 12. A question is { ql: 'ASK yes/no "Did the tests pass?" WHEN command ~ "npm test" EVERY 3 TASKS' }; ASK text "…" for a written answer.
 A measure is { metric, when }: metric from the campaigns tool, when like 'errors >= 1 AND skill = "deploy"' or left out for every task.
 WHEN conditions: edits, commands, tool_calls, errors, retries, tokens, minutes (>= n); files ~ "glob"; command ~ "text"; skill or skill = "name"; mcp or mcp = "name"; interrupted. Pace: EVERY n TASKS, CHANCE n%, COOLDOWN 4h.
-To keep the data of an item when replacing items, send it with its id.`,
+To keep the data of an item when replacing items, send it with its id.
+goal: how many runs to collect before the data is worth reading, such as 20. The campaign's page shows a bar that fills up to it, and the person is told at the start of a session once it is reached. 0 removes the goal.`,
     inputSchema: {
       type: 'object',
-      properties: { id: { type: 'string' }, name: { type: 'string' }, items: { type: 'array', items: { type: 'object', additionalProperties: true } } },
+      properties: { id: { type: 'string' }, name: { type: 'string' }, goal: { type: 'number' }, items: { type: 'array', items: { type: 'object', additionalProperties: true } } },
     },
   },
 ];
@@ -78,6 +79,28 @@ function table(d) {
   const rows = d.rows.slice(0, MAX_ROWS).map((r) => `| ${d.columns.map((c) => cell(r[c.key], c)).join(' | ')} |`);
   return [head, `| ${d.columns.map((c) => c.key).join(' | ')} |`, `|${d.columns.map(() => ' --- ').join('|')}|`, ...rows,
     ...(d.rows.length > MAX_ROWS ? [`${d.rows.length - MAX_ROWS} more rows: add TOP or a filter.`] : [])].join('\n');
+}
+
+/** How far a campaign is toward its goal. */
+const progress = (c) => (c.goal ? `${c.collected} of ${c.goal} runs${c.collected >= c.goal ? ', goal reached' : ''}` : `${c.collected} runs, no goal`);
+const pct = (v) => (v == null ? 'no answers' : `${Math.round(v * 100)}%`);
+/** What one campaign collected, as text an agent reads. */
+function results(c) {
+  const lines = [`${c.name}  (${c.active ? 'deployed' : 'paused'}, ${progress(c)})  ${c.url}`, `Last ${c.days} days: ${c.runs} runs${c.lastData ? `, last data ${c.lastData.slice(0, 10)}` : ''}.`];
+  if (c.goal && c.collected < c.goal) lines.push(`Not enough data yet: ${c.goal - c.collected} more runs to the goal. Figures below are early.`);
+  if (!c.collected) lines.push(c.active ? 'No run has matched yet.' : 'It is paused: a person deploys it on its page.');
+  for (const it of c.items) {
+    if (it.type === 'measure') {
+      lines.push(`\n${it.id}  ${it.text}${it.when && it.when !== 'any change' ? ` when ${it.when}` : ''}`,
+        it.n ? `  ${it.n} runs · median ${it.median} · average ${it.avg} · top 10% from ${it.p90} · max ${it.max} ${it.unit}${it.before == null ? '' : ` · average of the period before ${it.before}`}` : '  No runs.');
+    } else if (it.kind === 'yes_no') {
+      lines.push(`\n${it.id}  ${it.ql}`, it.n ? `  ${it.n} answers · ${pct(it.rate)} answered ${it.good} (${it.pos} of ${it.pos + it.neg})${it.before == null ? '' : ` · ${pct(it.before)} in the period before`}` : `  No answers. Asked ${it.asked} times.`);
+    } else {
+      lines.push(`\n${it.id}  ${it.ql}`, it.n ? `  ${it.n} answers. Themes: ${it.themes.map((t) => `${t.label} (${t.count})`).join(', ') || 'none'}` : `  No answers. Asked ${it.asked} times.`,
+        ...it.answers.map((a) => `  - ${a.at.slice(0, 10)}${a.project ? ` ${a.project}` : ''}${a.theme ? ` [${a.theme}]` : ''}: ${String(a.text).replace(/\s+/g, ' ').slice(0, 300)}`));
+    }
+  }
+  return lines.join('\n');
 }
 
 /** The tools that read and write the workspace. Any failure comes back as a message the agent can act on. */
@@ -99,12 +122,13 @@ async function dataTool(name, args) {
       const r = await call(cfg, 'POST', args.id ? `/api/v1/boards/${encodeURIComponent(args.id)}` : '/api/v1/boards', body, 15000);
       return text(`Saved. ${r.url}`);
     }
+    if (name === 'campaigns' && args.id) return text(results(await call(cfg, 'GET', `/api/v1/campaigns/${encodeURIComponent(args.id)}${args.days ? `?days=${encodeURIComponent(args.days)}` : ''}`, null, 20000)));
     if (name === 'campaigns') {
       const d = await call(cfg, 'GET', '/api/v1/campaigns', null, 15000);
       const item = (x) => (x.ql ? `  ${x.id}  ${x.ql}` : `  ${x.id}  measure ${x.metric}${x.when && x.when !== 'any change' ? ` when ${x.when}` : ''}`);
-      return text([`Metrics a measure can count: ${d.metrics.join(', ')}`, ...d.campaigns.map((c) => `\n${c.id}  ${c.name}  (${c.active ? 'deployed' : 'paused'})  ${c.url}\n${c.items.map(item).join('\n')}`)].join('\n'));
+      return text([`Metrics a measure can count: ${d.metrics.join(', ')}`, ...d.campaigns.map((c) => `\n${c.id}  ${c.name}  (${c.active ? 'deployed' : 'paused'}, ${progress(c)})  ${c.url}\n${c.items.map(item).join('\n')}`)].join('\n'));
     }
-    const r = await call(cfg, 'POST', args.id ? `/api/v1/campaigns/${encodeURIComponent(args.id)}` : '/api/v1/campaigns', { name: args.name, items: args.items }, 15000);
+    const r = await call(cfg, 'POST', args.id ? `/api/v1/campaigns/${encodeURIComponent(args.id)}` : '/api/v1/campaigns', { name: args.name, items: args.items, goal: args.goal }, 15000);
     return text(!args.id ? `Saved, paused. A person deploys it at ${r.url}` : r.paused ? `Saved, and paused: its items changed. A person deploys it again at ${r.url}` : `Saved. ${r.url}`);
   } catch (e) {
     return text(e.status ? e.message : `ClaudeQL could not be reached at ${cfg.url}.`, true);
@@ -134,7 +158,7 @@ async function callTool(name, args = {}) {
 async function handle(msg) {
   const { id, method, params } = msg;
   if (method === 'initialize') {
-    return { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'claudeql', version: '0.8.1' } };
+    return { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'claudeql', version: '0.9.0' } };
   }
   if (method === 'tools/list') return { tools: TOOLS };
   if (method === 'tools/call') return callTool(params?.name, params?.arguments);

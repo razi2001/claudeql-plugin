@@ -123,7 +123,20 @@ function sendUsage() {
   try { spawn(process.execPath, [fileURLToPath(new URL('./usage.mjs', import.meta.url))], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch {}
 }
 
-function sessionStart(cfg) {
+/** Campaigns that reached their goal since the last session. The server names each one once, and only to a machine with agent access. */
+async function readyNote(cfg) {
+  try {
+    const { ready } = await call(cfg, 'POST', '/api/v1/ready', {}, 1500);
+    if (!ready?.length) return null;
+    const names = ready.map((c) => `"${c.name}" (${c.collected} runs, id ${c.id})`).join(', ');
+    return {
+      systemMessage: `ClaudeQL: ${ready.length === 1 ? 'a campaign has' : 'campaigns have'} enough data: ${ready.map((c) => c.name).join(', ')}. Ask /claudeql:why about ${ready.length === 1 ? 'it' : 'them'}.`,
+      hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `ClaudeQL: these campaigns reached their goal and have not been read yet: ${names}. If the person asks about their Claude Code usage or about one of them, read its results with the claudeql campaigns tool (pass the id). Do not bring it up in the middle of unrelated work.` },
+    };
+  } catch { return null; }
+}
+
+async function sessionStart(cfg) {
   if (!cfg) return { systemMessage: 'ClaudeQL: set CLAUDEQL_URL and CLAUDEQL_TOKEN in your Claude Code settings' };
   cleanTickets();
   sendUsage();
@@ -134,14 +147,14 @@ function sessionStart(cfg) {
       if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { force: true });
     }
   } catch {}
-  return null;
+  return readyNote(cfg);
 }
 
 try {
   const input = await readStdin();
   const cfg = config();
   let out = null;
-  if (input.hook_event_name === 'SessionStart') out = sessionStart(cfg);
+  if (input.hook_event_name === 'SessionStart') out = await sessionStart(cfg);
   else if (input.hook_event_name === 'Stop' && cfg) { sendUsage(); out = await stop(input, cfg); }
   if (out) process.stdout.write(JSON.stringify(out));
 } catch (e) {
