@@ -13,11 +13,21 @@ By hand: merge this into `~/.claude/settings.json`, with the token ClaudeQL give
   "env": { "CLAUDEQL_URL": "https://api.claudeql.com", "CLAUDEQL_TOKEN": "your token" },
   "extraKnownMarketplaces": { "claudeql": { "source": { "source": "github", "repo": "razi2001/claudeql-plugin" }, "autoUpdate": true } },
   "enabledPlugins": { "claudeql@claudeql": true },
-  "permissions": { "allow": ["mcp__plugin_claudeql_claudeql__questions", "mcp__plugin_claudeql_claudeql__answer"] }
+  "permissions": { "allow": ["mcp__plugin_claudeql_claudeql__questions", "mcp__plugin_claudeql_claudeql__answer", "mcp__plugin_claudeql_claudeql__query", "mcp__plugin_claudeql_claudeql__boards", "mcp__plugin_claudeql_claudeql__campaigns"] }
 }
 ```
 
-`autoUpdate` keeps the plugin current. The last line lets the agent answer without a permission question each time.
+`autoUpdate` keeps the plugin current. The last line lets the agent answer and read your data without a permission question each time. Saving a board or a campaign still asks.
+
+## Boards, campaigns and questions from Claude
+
+Three skills let you work with your data from a Claude Code session:
+
+- `/claudeql:board` makes or changes a board from a sentence, such as "a board of what each skill costs".
+- `/claudeql:campaign` makes or changes a campaign. A campaign Claude makes or changes is paused: you deploy it on its page.
+- `/claudeql:why` answers a question from the data in the chat, such as "which skill costs the most?".
+
+They use five more tools of the plugin: `query`, `boards`, `save_board`, `campaigns` and `save_campaign`. These are off until you turn on **Agent access** for the machine, on your page in ClaudeQL.
 
 ## What leaves your machine
 
