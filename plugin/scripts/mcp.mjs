@@ -59,7 +59,7 @@ w: width out of 12: 3, 4, 6, 8 or 12. A SHOW line with no LAST follows the perio
     description: `ClaudeQL: creates a campaign, or with an id replaces its name or items. A campaign collects only from runs after it is deployed, never from past runs. A new campaign starts paused, and changing the items of a deployed one pauses it: a person deploys it on its page.
 items: up to 12. A question is { ql: 'ASK yes/no "Did the tests pass?" WHEN command ~ "npm test" EVERY 3 TASKS' }; ASK text "…" for a written answer.
 A measure is { metric, when }: metric from the campaigns tool, when like 'errors >= 1 AND skill = "deploy"' or left out for every task.
-WHEN conditions: edits, commands, tool_calls, errors, retries, tokens, minutes (>= n); files ~ "glob"; command ~ "text"; skill or skill = "name"; mcp or mcp = "name"; interrupted. Pace: EVERY n TASKS, CHANCE n%, COOLDOWN 4h.
+WHEN conditions: edits, commands, tool_calls, errors, retries, tokens, minutes (>= n); files ~ "glob"; command ~ "text"; skill or skill = "name"; mcp or mcp = "name"; routine or routine = "name" (the task is a run of that scheduled task); interrupted. Pace: EVERY n TASKS, CHANCE n%, COOLDOWN 4h.
 To keep the data of an item when replacing items, send it with its id.
 goal: how many runs to collect before the data is worth reading, such as 20. The campaign's page shows a bar that fills up to it, and the person is told at the start of a session once it is reached. 0 removes the goal.`,
     inputSchema: {

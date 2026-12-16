@@ -28,13 +28,15 @@ export const BUILT_IN_COMMANDS = new Set(['add-dir', 'agents', 'bug', 'clear', '
 /** A typed slash command: the message itself begins with the command tags. A file or a tool result that quotes them does not. */
 export const TYPED_COMMAND = /"(?:content|text)":"\s*<command-(?:name|message)>/;
 export const COMMAND_NAME = /<command-name>\/([^<\s]+)<\/command-name>/g;
+/** How the desktop app opens a run of a scheduled task: the task's name is in the first prompt. */
+export const SCHEDULED = /^\s*<scheduled-task name="([^"]{1,120})"/;
 const INTERRUPTED = '[Request interrupted by user';
 const REFUSED = "doesn't want to proceed";
 const CHUNK = 4 * 1024 * 1024;
 
 const empty = (offset) => ({
   offset, edits: 0, commands: 0, skills: [], mcps: [], errors: 0, interrupts: 0, retries: 0, tokens: 0, minutes: 0, toolCalls: 0, models: {},
-  files: [], commandLines: [], work: 0, lastText: null,
+  files: [], commandLines: [], work: 0, lastText: null, routine: null,
 });
 
 const textOf = (content) => (typeof content === 'string' ? content
@@ -47,6 +49,7 @@ const textOf = (content) => (typeof content === 'string' ? content
  * - retries: how many times the most repeated command ran; tokens: tokens the agent used; minutes: how long it took
  * - toolCalls: every tool call; models: the tokens per model, { name: { in, out, cr, cw } }, so the task has a cost
  * - files, commandLines: the files edited and the commands run. They stay on this machine: rules are matched here.
+ * - routine: the scheduled task this run belongs to, when its opening prompt is in this stretch
  * - work: whether there is anything to ask about; lastText: the last thing the agent said; offset: where to read next.
  * An unfinished last line is left for the next read.
  */
@@ -85,7 +88,9 @@ export function readTranscript(file, offset = 0) {
         if (at) { first ??= at; last = at; }
         const content = o.message?.content;
         if (isUser) {
-          if (textOf(content).includes(INTERRUPTED)) r.interrupts++;
+          const said = textOf(content);
+          if (said.includes(INTERRUPTED)) r.interrupts++;
+          if (!r.routine) { const m = SCHEDULED.exec(said); if (m) r.routine = m[1].trim().slice(0, 80) || null; }
           if (!Array.isArray(content)) continue;
           for (const c of content) {
             if (c?.type !== 'tool_result' || !c.is_error) continue;

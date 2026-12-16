@@ -4,14 +4,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { EDIT_TOOLS, COMMAND_TOOLS, mcpServer, BUILT_IN_COMMANDS, COMMAND_NAME } from './core.mjs';
+import { EDIT_TOOLS, COMMAND_TOOLS, mcpServer, BUILT_IN_COMMANDS, COMMAND_NAME, SCHEDULED } from './core.mjs';
 
 const CHUNK = 4 * 1024 * 1024;
 /** Two lines of one session further apart than this are not counted as active time. */
 const IDLE_MS = 5 * 60000;
 const REFUSED = "doesn't want to proceed";
-/** How the desktop app opens a run of a scheduled task: the task's name is in the first prompt. */
-const SCHEDULED = /^\s*<scheduled-task name="([^"]{1,120})"/;
 
 export const transcriptsRoot = () => process.env.CLAUDEQL_TRANSCRIPTS
   ?? path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude'), 'projects');

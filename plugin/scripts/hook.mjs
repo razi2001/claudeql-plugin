@@ -49,7 +49,7 @@ async function questionsFor(cfg, project, read, session, asked, task) {
       s_edits: String(session.edits), s_commands: String(session.commands), s_skills: session.skills.join(','), s_mcps: (session.mcps ?? []).join(','),
       s_errors: String(session.errors), s_retries: String(session.retries), s_interrupts: String(session.interrupts),
       s_tokens: String(session.tokens), s_minutes: String(sessionMinutes(session)), s_matched: session.matched.join(','),
-      asked: asked.join(','),
+      asked: asked.join(','), routine: session.routine ?? '',
       // One record per task: its id, and its tokens per model so the server can price it. Counts only.
       task, tool_calls: String(read.toolCalls),
       models: Object.entries(read.models).slice(0, 8).map(([name, m]) => [name, m.in, m.out, m.cr, m.cw].join(':')).join(';'),
@@ -60,12 +60,16 @@ async function questionsFor(cfg, project, read, session, asked, task) {
   }
 }
 
+/** A cloud routine is named by its environment. A scheduled task of the desktop app names itself in its first prompt. */
+const ROUTINE = process.env.CLAUDEQL_ROUTINE?.trim().slice(0, 80) || null;
+
 /** Adds one turn to the session's running totals. */
 function addTurn(s, read) {
   for (const k of ['edits', 'commands', 'errors', 'interrupts', 'tokens']) s[k] += read[k];
   s.retries = Math.max(s.retries, read.retries);
   s.skills = [...new Set([...s.skills, ...read.skills])];
   s.mcps = [...new Set([...(s.mcps ?? []), ...read.mcps])];
+  s.routine ??= ROUTINE ?? read.routine ?? null;
   if (read.first) s.first ??= read.first;
   if (read.last) s.last = read.last;
 }

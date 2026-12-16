@@ -49,6 +49,7 @@ Every condition must match.
 | `command ~ "npm test"` | a command run matches |
 | `skill` or `skill = "deploy"` | a skill was used |
 | `mcp` or `mcp = "linear"` | an MCP server was called |
+| `routine` or `routine = "Code Review"` | the task is a run of a routine (a scheduled task) |
 | `interrupted` | the person stopped or refused the agent |
 
 Add `IN SESSION` to count the whole session and not one turn.

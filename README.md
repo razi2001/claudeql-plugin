@@ -58,6 +58,8 @@ MIT. See `LICENSE`.
 
 A routine is a scheduled task. ClaudeQL shows what each one costs: `SHOW cost, runs, minutes BY routine`.
 
+A campaign can watch routines too: `WHEN routine` for every routine, `WHEN routine = "Code Review"` for one.
+
 - **Scheduled tasks of the desktop app** need nothing. They run on your machine, and the plugin reads the task's name from the run.
 - **Cloud routines** run on a machine that is thrown away after the run, so they need three things in the routine's cloud environment:
   1. The plugin, added to your claude.ai account (cloud sessions do not load the plugins of your computer).
