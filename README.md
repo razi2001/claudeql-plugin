@@ -63,5 +63,5 @@ A campaign can watch routines too: `WHEN routine` for every routine, `WHEN routi
 - **Scheduled tasks of the desktop app** need nothing. They run on your machine, and the plugin reads the task's name from the run.
 - **Cloud routines** run on a machine that is thrown away after the run, so they need three things in the routine's cloud environment:
   1. The plugin, added to your claude.ai account (cloud sessions do not load the plugins of your computer).
-  2. The environment variables `CLAUDEQL_URL`, `CLAUDEQL_TOKEN` and `CLAUDEQL_ROUTINE` (the name to show, such as `Code Review`). Anyone who uses that environment can read them, so use a token made for it.
+  2. The environment variables `CLAUDEQL_URL` and `CLAUDEQL_TOKEN`. Make the token with "Connect a cloud routine" on your page in ClaudeQL: it carries the routine's name, so there is no name to type. Anyone who uses that environment can read the variables, so do not reuse your own token.
   3. `api.claudeql.com` in the environment's allowed domains.
