@@ -43,10 +43,14 @@ Examples: SHOW cost, uses, seconds BY skill LAST 30d TOP 10 · SHOW cost BY day 
     name: 'save_board',
     description: `ClaudeQL: creates a board, or with an id replaces its name or blocks. Returns its link.
 blocks: up to 24 of { type, title, ql, w }. type: number (a total), line (ql needs BY day or BY week), bars (ql needs a split), table, or text ({ type: "text", title, text }).
-w: width out of 12: 3, 4, 6, 8 or 12. A SHOW line with no LAST follows the period picked on the board.`,
+w: width out of 12: 3, 4, 6, 8 or 12. A SHOW line with no LAST follows the period picked on the board.
+brief: when the person asked a question, the slides that answer it, up to 8 of { title, text, ql, type, ask, campaign }. title: the finding as a sentence with its number.
+text: what is behind it and the fix, 600 characters at most. ql: the one SHOW line that proves it (type number, line, bars or table; guessed when left out).
+ask: a prompt for a button that opens Claude Code on the next step. campaign: the id of a campaign you made with save_campaign, for a button to it. Left out keeps the brief; null removes it.`,
     inputSchema: {
       type: 'object',
-      properties: { id: { type: 'string' }, name: { type: 'string' }, days: { type: 'number' }, blocks: { type: 'array', items: { type: 'object', additionalProperties: true } } },
+      properties: { id: { type: 'string' }, name: { type: 'string' }, days: { type: 'number' }, blocks: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        brief: { type: ['array', 'null'], items: { type: 'object', additionalProperties: true } } },
     },
   },
   {
@@ -116,10 +120,11 @@ async function dataTool(name, args) {
         return text(boards.length ? boards.map((b) => `${b.id}  ${b.name}  (${b.blocks} blocks, by ${b.by})`).join('\n') : 'No boards yet.');
       }
       const b = await call(cfg, 'GET', `/api/v1/boards/${encodeURIComponent(args.id)}`, null, 20000);
-      return text([`${b.name}  ${b.url}`, ...b.blocks.map((x, i) => `\n${i + 1}. ${x.type} w${x.w} "${x.title}"\n${x.type === 'text' ? x.text : x.error ? `${x.ql}\nError: ${x.error}` : table(x.data)}`)].join('\n'));
+      const brief = b.brief ? [`\nBrief, written ${b.brief.written.slice(0, 10)}:`, ...b.brief.slides.map((s, i) => `${i + 1}. ${s.title}\n   ${s.text}${s.ql ? `\n   ${s.ql}` : ''}${s.campaign ? `\n   campaign ${s.campaign.id}` : ''}${s.ask ? `\n   ask: ${s.ask}` : ''}`)] : [];
+      return text([`${b.name}  ${b.url}`, ...b.blocks.map((x, i) => `\n${i + 1}. ${x.type} w${x.w} "${x.title}"\n${x.type === 'text' ? x.text : x.error ? `${x.ql}\nError: ${x.error}` : table(x.data)}`), ...brief].join('\n'));
     }
     if (name === 'save_board') {
-      const body = { name: args.name, days: args.days, blocks: args.blocks };
+      const body = { name: args.name, days: args.days, blocks: args.blocks, brief: args.brief };
       const r = await call(cfg, 'POST', args.id ? `/api/v1/boards/${encodeURIComponent(args.id)}` : '/api/v1/boards', body, 15000);
       return text(`Saved. ${r.url}`);
     }
