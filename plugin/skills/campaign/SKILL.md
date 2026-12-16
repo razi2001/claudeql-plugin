@@ -52,7 +52,7 @@ Every condition must match.
 | `routine` or `routine = "Code Review"` | the task is a run of a routine (a scheduled task) |
 | `interrupted` | the person stopped or refused the agent |
 
-Add `IN SESSION` to count the whole session and not one turn.
+Add `IN SESSION` to count the whole session and not one turn. A session can last days and hold unrelated work, so a session question about one skill also fires on a later task that did not use the skill, with the figures of the whole session. To learn what one skill costs, leave `IN SESSION` out: the task that used the skill is the run.
 
 ## Pace
 
