@@ -28,8 +28,10 @@ SHOW <measures> [BY <splits>] [WHERE <filter> = "value" AND …] [LAST 30d] [TOP
 | `sessions`, `minutes`, `tool_calls`, `edits`, `commands`, `errors` | `day`, `week`, `person`, `project` |
 | `uses` | needs `skill` or `mcp` |
 | `seconds` (time in a skill) | needs `skill` |
+| `runs` (times a routine ran) | needs `routine` |
+| `cost`, `tokens`, `minutes`, `runs` | `routine`: a scheduled task, as in `SHOW cost, runs BY routine` |
 
-- Two splits at most. A line looks at skills or at MCP servers, not both.
+- Two splits at most. A line looks at skills, at MCP servers or at routines: one at a time.
 - Filters: `project`, `person`, `team`, `model`, `skill`, `mcp`. `*` is a wildcard, as in `model = "claude-opus*"`.
 - Leave `LAST` out, so the block follows the period the person picks on the board. Add it only when the block must keep its own period.
 

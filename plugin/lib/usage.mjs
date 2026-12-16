@@ -10,6 +10,8 @@ const CHUNK = 4 * 1024 * 1024;
 /** Two lines of one session further apart than this are not counted as active time. */
 const IDLE_MS = 5 * 60000;
 const REFUSED = "doesn't want to proceed";
+/** How the desktop app opens a run of a scheduled task: the task's name is in the first prompt. */
+const SCHEDULED = /^\s*<scheduled-task name="([^"]{1,120})"/;
 
 export const transcriptsRoot = () => process.env.CLAUDEQL_TRANSCRIPTS
   ?? path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude'), 'projects');
@@ -111,15 +113,21 @@ const textOf = (content) => (typeof content === 'string' ? content
 /**
  * One row per day and project since `sinceMs`:
  * { day, project, sessions, minutes, tool_calls, edits, commands, errors, models: { name: { in, out, cr, cw } }, skills: { name: uses }, mcps: { name: uses }, mcp_tools: { connector: [a few tool names] },
- *   skill_models: { skill: { model: { in, out, cr, cw } } }, skill_seconds: { skill: seconds it ran } }
+ *   skill_models: { skill: { model: { in, out, cr, cw } } }, skill_seconds: { skill: seconds it ran },
+ *   routines: { name: { runs, minutes, models: { model: { in, out, cr, cw } } } } }
  * projectOf turns a working folder into the project's name.
+ * routine: the name of the routine every session here belongs to, for a cloud run that has no marker of its own.
+ * A scheduled task of the desktop app names itself in its first prompt.
  */
-export function dailyUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.basename(cwd) : null)) {
+export function dailyUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.basename(cwd) : null), { routine = null } = {}) {
   const rows = new Map();
   const counted = new Set(); // a resumed session repeats earlier messages: each message id counts once
   const last = new Map(); // day|project|session -> the time of its last line
   const projects = new Map();
   const running = new Map(); // session -> the skill its current turn is running
+  const routineOf = new Map(); // session -> the routine that started it
+  const perSession = new Map(); // day|project|session -> { key, session, ms, models }
+  const part = (sk, key, session) => { let p = perSession.get(sk); if (!p) perSession.set(sk, p = { key, session, ms: 0, models: {} }); return p; };
   const bump = (o, k, n = 1) => { o[k] = (o[k] ?? 0) + n; };
   // The time a skill ran: the working time between its start and the person's next prompt. Waiting for the person is not in it.
   const spend = (r, turn, gap) => { const skill = running.get(turn); if (skill && gap) bump(r.skill_ms ??= {}, skill, gap); };
@@ -143,6 +151,7 @@ export function dailyUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.base
       const before = last.get(sk);
       const gap = before && at > before && at - before <= IDLE_MS ? at - before : 0;
       r.ms += gap;
+      if (gap) part(sk, key, session).ms += gap;
       if (!before || at > before) last.set(sk, at);
       const content = o.message?.content;
       const turn = `${session}|${o.agentId ?? ''}`;
@@ -153,6 +162,7 @@ export function dailyUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.base
         const prompt = !o.isMeta && !note && !(Array.isArray(content) && content.every((c) => c?.type === 'tool_result'));
         if (prompt) running.delete(turn);
         else spend(r, turn, gap);
+        if (!routineOf.has(session)) { const m = SCHEDULED.exec(text); if (m) routineOf.set(session, m[1].trim().slice(0, 80)); }
         if (/^\s*<command-(?:name|message)>/.test(text)) for (const m of text.matchAll(COMMAND_NAME)) if (!BUILT_IN_COMMANDS.has(m[1])) { bump(r.skills, m[1].slice(0, 80)); running.set(turn, m[1].slice(0, 80)); }
         if (Array.isArray(content)) for (const c of content) if (c?.type === 'tool_result' && c.is_error && !textOf(c.content).includes(REFUSED)) r.errors++;
         return;
@@ -168,6 +178,11 @@ export function dailyUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.base
         m.out += u.output_tokens ?? 0;
         m.cr += u.cache_read_input_tokens ?? 0;
         m.cw += u.cache_creation_input_tokens ?? 0;
+        const pm = part(sk, key, session).models[model.slice(0, 60)] ??= { in: 0, out: 0, cr: 0, cw: 0 };
+        pm.in += u.input_tokens ?? 0;
+        pm.out += u.output_tokens ?? 0;
+        pm.cr += u.cache_read_input_tokens ?? 0;
+        pm.cw += u.cache_creation_input_tokens ?? 0;
         // What the model used while a skill was running, from the skill's start to the person's next prompt.
         const skill = running.get(turn);
         if (skill) {
@@ -199,6 +214,20 @@ export function dailyUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.base
       }
     });
   }
+  // What each routine used: the sessions it started, whole. A run counts once, on its first day.
+  const counted1 = new Set();
+  for (const p of [...perSession.values()].sort((a, b) => a.key.localeCompare(b.key))) {
+    const name = routine ?? routineOf.get(p.session);
+    if (!name) continue;
+    const rr = (rows.get(p.key).routines ??= {})[name] ??= { runs: 0, ms: 0, models: {} };
+    if (!counted1.has(p.session)) { counted1.add(p.session); rr.runs += 1; }
+    rr.ms += p.ms;
+    for (const [model, m] of Object.entries(p.models)) {
+      const t = rr.models[model] ??= { in: 0, out: 0, cr: 0, cw: 0 };
+      for (const k of ['in', 'out', 'cr', 'cw']) t[k] += m[k];
+    }
+  }
+  for (const r of rows.values()) for (const rr of Object.values(r.routines ?? {})) { rr.minutes = Math.round(rr.ms / 60000); delete rr.ms; }
   return [...rows.values()].map(({ sessions, ms, skill_ms, ...r }) => ({ ...r, sessions: sessions.size, minutes: Math.round(ms / 60000),
     ...(skill_ms ? { skill_seconds: Object.fromEntries(Object.entries(skill_ms).map(([k, v]) => [k, Math.round(v / 1000)])) } : {}) }))
     .sort((a, b) => a.day.localeCompare(b.day) || a.project.localeCompare(b.project));

@@ -14,7 +14,7 @@ Three rules come first.
 ## Steps
 
 1. **Start wide.** Run the total for the period the person asked about with the `query` tool, as in `SHOW cost, tokens, sessions LAST 7d`.
-2. **Split it.** Find where it comes from: `BY project`, `BY skill`, `BY model`, `BY person`, `BY day`. Split tokens by kind with `SHOW input, output, cache_read, cache_write`. Run three or four lines, not ten.
+2. **Split it.** Find where it comes from: `BY project`, `BY skill`, `BY model`, `BY person`, `BY day`, `BY routine` (scheduled tasks: `SHOW cost, runs, minutes BY routine`). Split tokens by kind with `SHOW input, output, cache_read, cache_write`. Run three or four lines, not ten.
 3. **Compare.** For "went up" or "went down", run the same line for the period before (`BY week`, or `LAST 14d` against `LAST 7d`) and give the difference.
 4. **Check the campaigns.** Call the `campaigns` tool. If a campaign watches the skill, server or project in the question, call `campaigns` with its id and use what it collected.
 5. **Match the signals.** Read `signals.md`, next to this file. It maps what the numbers show to a likely cause and a fix.

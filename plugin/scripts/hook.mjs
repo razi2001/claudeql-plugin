@@ -6,7 +6,7 @@
 // It never asks twice in a row. Any failure ends quietly and lets Claude stop.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { config, call, sendAnswers, readJsonFile, writeJsonFile, STATE_DIR } from '../lib/client.mjs';
 import { readTranscript, matchRules, stopReason, parseAnswers } from '../lib/core.mjs';
@@ -120,6 +120,11 @@ async function stop(input, cfg) {
 
 /** Usage per day goes out in the background: the script itself sends at most once an hour. */
 function sendUsage() {
+  // A cloud run's machine is gone when the run ends: send before the hook returns, within the hook's own time limit.
+  if (process.env.CLAUDEQL_ROUTINE || process.env.CLAUDE_CODE_REMOTE === 'true') {
+    try { spawnSync(process.execPath, [fileURLToPath(new URL('./usage.mjs', import.meta.url))], { stdio: 'ignore', timeout: 6000, windowsHide: true }); } catch {}
+    return;
+  }
   try { spawn(process.execPath, [fileURLToPath(new URL('./usage.mjs', import.meta.url))], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch {}
 }
 

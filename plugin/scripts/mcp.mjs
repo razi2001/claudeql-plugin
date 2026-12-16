@@ -29,8 +29,9 @@ const TOOLS = [
     description: `ClaudeQL: runs one SHOW line on the workspace's usage and returns a table.
 SHOW <measures> [BY <splits>] [WHERE <filter> = "value" AND …] [LAST 30d] [TOP 10]
 measures: cost, tokens, input, output, cache_read, cache_write (by day, week, person, project, model, skill); sessions, minutes, tool_calls, edits, commands, errors (by day, week, person, project); uses (needs skill or mcp); seconds (time in a skill, needs skill).
-splits: day, week, person, project, model, skill, mcp. Two at most. filters: project, person, team, model, skill, mcp; * is a wildcard.
-Examples: SHOW cost, uses, seconds BY skill LAST 30d TOP 10 · SHOW cost BY day WHERE project = "app" · SHOW uses BY mcp LAST 7d`,
+runs (how many times a routine ran, needs routine). A routine is a scheduled task: with BY routine or WHERE routine, cost, tokens, minutes and runs are known.
+splits: day, week, person, project, model, skill, mcp, routine. Two at most. filters: project, person, team, model, skill, mcp, routine; * is a wildcard.
+Examples: SHOW cost, uses, seconds BY skill LAST 30d TOP 10 · SHOW cost BY day WHERE project = "app" · SHOW uses BY mcp LAST 7d · SHOW cost, runs, minutes BY routine`,
     inputSchema: { type: 'object', properties: { ql: { type: 'string' }, days: { type: 'number', description: 'The period when the line has no LAST: 7, 30 or 90.' } }, required: ['ql'] },
   },
   {

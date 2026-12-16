@@ -18,6 +18,7 @@ SHOW cost, tokens, sessions, minutes
 SHOW cost BY week LAST 8w
 SHOW input, output, cache_read, cache_write
 SHOW cost, uses, seconds BY skill TOP 15
+SHOW cost, runs, minutes BY routine TOP 10
 SHOW uses BY mcp TOP 15
 SHOW cost BY model TOP 6
 SHOW cost, sessions, minutes BY project TOP 10
