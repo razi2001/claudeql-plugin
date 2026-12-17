@@ -22,6 +22,8 @@ When the person asks a question ("where can I save time and money?", "why did co
 
 Do the analysis before you write a slide. Run `query` until you know what drives the number, and read `../why/signals.md` for what each signal means and its fix.
 
+Before you write a brief, call the `followups` tool. It lists what earlier briefs asked for: what is open, what was done, and the number of each before and after. When something was done, the first slide says so with its numbers: "Explore runs on Haiku since 9 Dec: its cost went from $310 to $190 a week." Do not propose again a change that is done or dropped.
+
 A brief has 3 to 6 slides, in this order:
 
 1. **The answer.** One sentence with the numbers. "77% of your cost is one project, and 4 sessions are a third of it."
@@ -51,6 +53,25 @@ A brief has 3 to 6 slides, in this order:
 ```
 
 To change the blocks and keep the brief, leave `brief` out. To write it again, send the whole new list. `"brief": null` removes it.
+
+## Every next step is a follow-up
+
+Send each change of the "next steps" slide as a follow-up, in the same `save_board` call. The view lists them with a checkbox, and ClaudeQL keeps the number from before, so the next brief can say whether the change worked.
+
+- `title`: the one change, as the person would do it. "Set `model: haiku` in the Explore agent". 140 characters at most.
+- `text`: why, and the saving you expect. 400 characters at most.
+- `ql`: the one `SHOW` line that will move if the change works. One measure, no `BY`, no `LAST`: narrow it with `WHERE`. Run it with `query` first.
+- `days`: the period to compare, 7 when left out. Use 14 or 30 for something that happens a few times a week.
+- `ask`: a ready prompt, when Claude can make the change.
+
+```json
+"followups": [
+  { "title": "Set model: haiku in the Explore agent", "text": "412 sub-agent runs on Opus for search and file reads: $310 a week.", "ql": "SHOW cost WHERE skill = \"explore\"" },
+  { "title": "Run /compact after each merged PR", "text": "9 sessions passed 5 hours: $640 in cache reads.", "ql": "SHOW cache_read WHERE project = \"api-service\"", "days": 14 }
+]
+```
+
+The list replaces the open follow-ups of the view. Done and dropped ones stay. Leave `followups` out to keep them as they are. A change with no line that can show it gets no `ql`: do not invent one.
 
 ## The SHOW line
 

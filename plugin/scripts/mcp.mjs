@@ -2,7 +2,7 @@
 // The ClaudeQL tool: a small MCP server over stdio.
 // questions: what the team asks about the task just finished. answer: sends the answers.
 // The Stop hook holds the stop and gives the questions; the agent calls answer once, so no answers appear in the chat.
-// query, boards, save_board, campaigns, save_campaign: read the workspace's numbers and write boards and campaigns.
+// query, runs, boards, save_board, campaigns, save_campaign, followups: read the workspace's numbers and write boards, campaigns, analyses and follow-ups.
 // They work on a machine whose person turned agent access on; the server says where when it is off.
 import readline from 'node:readline';
 import { config, call, sendAnswers } from '../lib/client.mjs';
@@ -35,6 +35,17 @@ Examples: SHOW cost, uses, seconds BY skill LAST 30d TOP 10 · SHOW cost BY day 
     inputSchema: { type: 'object', properties: { ql: { type: 'string' }, days: { type: 'number', description: 'The period when the line has no LAST: 7, 30 or 90.' } }, required: ['ql'] },
   },
   {
+    name: 'runs',
+    description: `ClaudeQL: the runs of the workspace, newest first. A run is one stretch of a session, from the moment a skill took it over to the end of the session, sub-agents included. A session with no skill is one run.
+With no id: a summary line (runs, cost, median and top 10% cost of a run, median active minutes, prompts, failed calls), then one line per run: id, start (UTC), person, project, skill, active minutes, cost, tokens, prompts the person wrote, failed tool calls, sub-agents, and steps (the skills called inside, with counts).
+Filters: skill ("-" for runs with no skill), project, person (a user id, as a run shows it), routine, days (30 when left out). limit: 20 when left out, 100 at most.
+With an id: that run with its models, MCP servers and turns, and what the agent answered after each turn.`,
+    inputSchema: {
+      type: 'object',
+      properties: { skill: { type: 'string' }, project: { type: 'string' }, person: { type: 'string' }, routine: { type: 'string' }, days: { type: 'number' }, limit: { type: 'number' }, id: { type: 'string' } },
+    },
+  },
+  {
     name: 'boards',
     description: 'ClaudeQL: with no id, lists the boards. With an id, returns that board: its blocks, their SHOW lines and their data.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
@@ -46,16 +57,19 @@ blocks: up to 24 of { type, title, ql, w }. type: number (a total), line (ql nee
 w: width out of 12: 3, 4, 6, 8 or 12. A SHOW line with no LAST follows the period picked on the board.
 brief: when the person asked a question, the slides that answer it, up to 8 of { title, text, ql, type, ask, campaign }. title: the finding as a sentence with its number.
 text: what is behind it and the fix, 600 characters at most. ql: the one SHOW line that proves it (type number, line, bars or table; guessed when left out).
-ask: a prompt for a button that opens Claude Code on the next step. campaign: the id of a campaign you made with save_campaign, for a button to it. Left out keeps the brief; null removes it.`,
+ask: a prompt for a button that opens Claude Code on the next step. campaign: the id of a campaign you made with save_campaign, for a button to it. Left out keeps the brief; null removes it.
+followups: the changes the brief asks for, up to 8 of { title, text, ql, days, ask }. title: one concrete change, 140 characters at most, as in "Set model: haiku in the Explore agent". text: 400 at most.
+ql: a SHOW line with no BY that gives the one number the change should move, as in SHOW cost WHERE skill = "ship-ticket". Its value over the last days (7 when left out) is kept now and read again later.
+The list replaces the open follow-ups of this view. Done and dropped ones stay, and a title already done or dropped is not added again. Left out keeps them.`,
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string' }, name: { type: 'string' }, days: { type: 'number' }, blocks: { type: 'array', items: { type: 'object', additionalProperties: true } },
-        brief: { type: ['array', 'null'], items: { type: 'object', additionalProperties: true } } },
+        brief: { type: ['array', 'null'], items: { type: 'object', additionalProperties: true } }, followups: { type: 'array', items: { type: 'object', additionalProperties: true } } },
     },
   },
   {
     name: 'campaigns',
-    description: 'ClaudeQL: with no id, lists the campaigns: what each collects, how many runs it has against its goal, and the metrics a measure can count. With an id, returns what that campaign collected: the figures of each measure, the rate or themes of each question, and the latest written answers.',
+    description: 'ClaudeQL: with no id, lists the campaigns: what each collects, how many runs it has against its goal, and the metrics a measure can count. With an id, returns what that campaign collected: the figures of each measure, the rate or themes of each question, and the latest written answers. Also its analysis when one was written, and how many runs came in since.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' }, days: { type: 'number', description: 'The period of the results: 7, 30 or 90.' } } },
   },
   {
@@ -65,11 +79,19 @@ items: up to 12. A question is { ql: 'ASK yes/no "Did the tests pass?" WHEN comm
 A measure is { metric, when }: metric from the campaigns tool, when like 'errors >= 1 AND skill = "deploy"' or left out for every task.
 WHEN conditions: edits, commands, tool_calls, errors, retries, tokens, minutes (>= n); files ~ "glob"; command ~ "text"; skill or skill = "name"; mcp or mcp = "name"; routine or routine = "name" (the task is a run of that scheduled task); interrupted. Pace: EVERY n TASKS, CHANCE n%, COOLDOWN 4h.
 To keep the data of an item when replacing items, send it with its id.
-goal: how many runs to collect before the data is worth reading, such as 20. The campaign's page shows a bar that fills up to it, and the person is told at the start of a session once it is reached. 0 removes the goal.`,
+goal: how many runs to collect before the data is worth reading, such as 20. The campaign's page shows a bar that fills up to it, and the person is told at the start of a session once it is reached. 0 removes the goal.
+analysis: what the collected data shows, written once the goal is reached: up to 8 slides of { title, text, ql, type, ask }, as the brief of save_board. The campaign's page shows it first. It never pauses the campaign. null removes it.
+followups: the changes the analysis asks for, up to 8 of { title, text, ql, days, ask }, as in save_board. The list replaces the open follow-ups of this campaign.`,
     inputSchema: {
       type: 'object',
-      properties: { id: { type: 'string' }, name: { type: 'string' }, goal: { type: 'number' }, items: { type: 'array', items: { type: 'object', additionalProperties: true } } },
+      properties: { id: { type: 'string' }, name: { type: 'string' }, goal: { type: 'number' }, items: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        analysis: { type: ['array', 'null'], items: { type: 'object', additionalProperties: true } }, followups: { type: 'array', items: { type: 'object', additionalProperties: true } } },
     },
+  },
+  {
+    name: 'followups',
+    description: 'ClaudeQL: lists every follow-up of the views and campaigns: open, done or dropped, with the number of its SHOW line before and over the last days. A done one also has the number over the days after it was done, once they have passed. Read it before you propose changes: it says what was done and whether it worked.',
+    inputSchema: { type: 'object', properties: {} },
   },
 ];
 
@@ -92,6 +114,7 @@ const pct = (v) => (v == null ? 'no answers' : `${Math.round(v * 100)}%`);
 /** What one campaign collected, as text an agent reads. */
 function results(c) {
   const lines = [`${c.name}  (${c.active ? 'deployed' : 'paused'}, ${progress(c)})  ${c.url}`, `Last ${c.days} days: ${c.runs} runs${c.lastData ? `, last data ${c.lastData.slice(0, 10)}` : ''}.`];
+  if (c.analysis?.newRuns) lines.push(`${c.analysis.newRuns} new runs since the analysis.`);
   if (c.goal && c.collected < c.goal) lines.push(`Not enough data yet: ${c.goal - c.collected} more runs to the goal. Figures below are early.`);
   if (!c.collected) lines.push(c.active ? 'No run has matched yet.' : 'It is paused: a person deploys it on its page.');
   for (const it of c.items) {
@@ -105,8 +128,57 @@ function results(c) {
         ...it.answers.map((a) => `  - ${a.at.slice(0, 10)}${a.project ? ` ${a.project}` : ''}${a.theme ? ` [${a.theme}]` : ''}: ${String(a.text).replace(/\s+/g, ' ').slice(0, 300)}`));
     }
   }
+  if (c.analysis) lines.push(`\nAnalysis, written ${c.analysis.written.slice(0, 10)} on ${c.analysis.runs} runs:`, ...c.analysis.slides.map(slide));
   return lines.join('\n');
 }
+
+const usd = (v) => (v == null ? 'none' : `$${Number(v).toFixed(2)}`);
+const utc = (iso) => String(iso).slice(0, 16).replace('T', ' ');
+const counts = (o) => Object.entries(o ?? {}).map(([k, n]) => `${k}×${n}`).join(', ') || 'none';
+const RUNS_DEFAULT = 20;
+const RUNS_MAX = 100;
+/** One run on one line. */
+const runLine = (r) => `${r.id}  ${utc(r.start)}  ${r.person.name}  ${r.project}  ${r.skill ?? '-'}${r.routine ? `  routine ${r.routine}` : ''}  ${r.minutes} min  ${usd(r.cost)}  ${r.tokens} tokens  ${r.turns} prompts  ${r.errors} failed  ${r.subagents} sub-agents  steps: ${counts(r.steps)}`;
+/** A list of runs as text an agent reads: what it sums to, then its runs. */
+function runsText(d, days) {
+  const s = d.summary;
+  const head = `Runs, last ${days} days: ${s.runs} runs · ${usd(s.cost)} · median ${usd(s.median_cost)} · top 10% from ${usd(s.p90_cost)} · median ${s.median_minutes ?? 'no'} min active · ${s.turns} prompts · ${s.errors} failed calls`;
+  if (!d.runs.length) return `${head}\nNo runs.`;
+  return [head, 'id  start (UTC)  person  project  skill  active  cost  tokens  prompts  failed calls  sub-agents  steps', ...d.runs.map(runLine),
+    ...(d.total > d.runs.length ? [`${d.total - d.runs.length} more runs: add a filter or a limit, 100 at most.`] : [])].join('\n');
+}
+/** One run with its turns. */
+function runText(r) {
+  const models = Object.entries(r.models ?? {}).map(([m, t]) => `${m.replace(/^claude-/, '')} ${t.in + t.out + t.cr + t.cw}`).join(', ') || 'none';
+  return [`${r.id}  ${r.skill ?? 'no skill'}  ${r.project}  ${r.person.name} (${r.person.id})${r.routine ? `  routine ${r.routine}` : ''}  ${utc(r.start)} to ${utc(r.end)} UTC`,
+    `${usd(r.cost)} · ${r.minutes} min active · ${r.tokens} tokens, ${r.sub_tokens} of them by sub-agents · ${r.turns} prompts · ${r.tool_calls} tool calls · ${r.errors} failed · ${r.interrupts} interrupts · ${r.subagents} sub-agents · ${r.compactions} compactions`,
+    `Models (tokens): ${models}`, `Steps: ${counts(r.steps)}`, `MCP servers: ${counts(r.mcps)}`,
+    ...(r.tasks.length ? ['Turns:'] : ['No turn was reported for this run.']),
+    ...r.tasks.flatMap((t) => [`  ${utc(t.at).slice(11)}  ${t.minutes} min  ${usd(t.cost)}  ${t.tool_calls} tool calls  ${t.errors} failed${t.skills.length ? `  skills: ${t.skills.join(', ')}` : ''}`,
+      ...t.answers.map((a) => `    ${a.question} ${a.theme_label ? `[${a.theme_label}] ` : ''}${String(a.answer ?? '').replace(/\s+/g, ' ').slice(0, 300)}`)])].join('\n');
+}
+/** One slide of a brief or an analysis. */
+const slide = (s, i) => `${i + 1}. ${s.title}\n   ${s.text}${s.ql ? `\n   ${s.ql}` : ''}${s.campaign ? `\n   campaign ${s.campaign.id ?? s.campaign}` : ''}${s.ask ? `\n   ask: ${s.ask}` : ''}`;
+/** A follow-up's number with its unit. */
+const amount = (v, unit) => (v == null ? 'no data' : unit === 'usd' ? `$${Number(v).toFixed(2)}` : `${v}${unit && unit !== 'count' ? ` ${unit}` : ''}`);
+const moved = (a, b) => (a > 0 && b != null ? ` (${b > a ? '+' : b < a ? '−' : ''}${Math.abs(Math.round(((b - a) / a) * 100))}%)` : '');
+/** Every follow-up as text an agent reads: what is open, what was done and what it changed. */
+function followupsText(list) {
+  if (!list.length) return 'No follow-ups yet.';
+  const one = (f) => {
+    const head = `${f.id}  ${f.title}  (${f.source} "${f.sourceName ?? f.sourceId}", ${f.state === 'open' ? `open since ${f.createdAt.slice(0, 10)}` : `${f.state} ${String(f.stateAt).slice(0, 10)}`})`;
+    if (!f.ql) return head;
+    const line = `  ${f.ql} · ${f.days} days: `;
+    if (f.state !== 'done') return `${head}\n${line}${amount(f.baseline, f.unit)} → ${amount(f.now, f.unit)}${moved(f.baseline, f.now)}`;
+    return `${head}\n${line}before ${amount(f.baseline, f.unit)}, ${f.since == null ? `after not known yet: ${f.days} days have not passed since it was done. Last ${f.days} days ${amount(f.now, f.unit)}` : `after ${amount(f.since, f.unit)}${moved(f.baseline, f.since)}`}`;
+  };
+  return [['open', 'Open'], ['done', 'Done'], ['dropped', 'Dropped']].flatMap(([state, label]) => {
+    const rows = list.filter((f) => f.state === state);
+    return rows.length ? [`${label}\n${rows.map(one).join('\n')}`] : [];
+  }).join('\n\n');
+}
+/** What a save did to the follow-ups sent with it. */
+const tracked = (r) => (r.followups ? `\n${r.followups.saved} follow-ups tracked${r.followups.skipped ? `, ${r.followups.skipped} left out: already done or dropped` : ''}.` : '');
 
 /** The tools that read and write the workspace. Any failure comes back as a message the agent can act on. */
 async function dataTool(name, args) {
@@ -114,33 +186,41 @@ async function dataTool(name, args) {
   if (!cfg) return text('ClaudeQL is not set up on this machine: CLAUDEQL_URL and CLAUDEQL_TOKEN are missing from the Claude Code settings.', true);
   try {
     if (name === 'query') return text(table(await call(cfg, 'POST', '/api/v1/query', { ql: args.ql, days: args.days }, 15000)));
+    if (name === 'runs') {
+      if (args.id) return text(runText(await call(cfg, 'GET', `/api/v1/runs/${encodeURIComponent(args.id)}`, null, 15000)));
+      const days = Number.isInteger(args.days) && args.days > 0 ? Math.min(args.days, 365) : 30;
+      const q = new URLSearchParams({ days: String(days), limit: String(Math.min(RUNS_MAX, Math.max(1, Math.floor(Number(args.limit)) || RUNS_DEFAULT))) });
+      for (const k of ['skill', 'project', 'person', 'routine']) if (typeof args[k] === 'string' && args[k].trim()) q.set(k, args[k].trim());
+      return text(runsText(await call(cfg, 'GET', `/api/v1/runs?${q}`, null, 15000), days));
+    }
     if (name === 'boards') {
       if (!args.id) {
         const { boards } = await call(cfg, 'GET', '/api/v1/boards', null, 15000);
         return text(boards.length ? boards.map((b) => `${b.id}  ${b.name}  (${b.blocks} blocks, by ${b.by})`).join('\n') : 'No boards yet.');
       }
       const b = await call(cfg, 'GET', `/api/v1/boards/${encodeURIComponent(args.id)}`, null, 20000);
-      const brief = b.brief ? [`\nBrief, written ${b.brief.written.slice(0, 10)}:`, ...b.brief.slides.map((s, i) => `${i + 1}. ${s.title}\n   ${s.text}${s.ql ? `\n   ${s.ql}` : ''}${s.campaign ? `\n   campaign ${s.campaign.id}` : ''}${s.ask ? `\n   ask: ${s.ask}` : ''}`)] : [];
+      const brief = b.brief ? [`\nBrief, written ${b.brief.written.slice(0, 10)}:`, ...b.brief.slides.map(slide)] : [];
       return text([`${b.name}  ${b.url}`, ...b.blocks.map((x, i) => `\n${i + 1}. ${x.type} w${x.w} "${x.title}"\n${x.type === 'text' ? x.text : x.error ? `${x.ql}\nError: ${x.error}` : table(x.data)}`), ...brief].join('\n'));
     }
     if (name === 'save_board') {
-      const body = { name: args.name, days: args.days, blocks: args.blocks, brief: args.brief };
+      const body = { name: args.name, days: args.days, blocks: args.blocks, brief: args.brief, followups: args.followups };
       const r = await call(cfg, 'POST', args.id ? `/api/v1/boards/${encodeURIComponent(args.id)}` : '/api/v1/boards', body, 15000);
-      return text(`Saved. ${r.url}`);
+      return text(`Saved. ${r.url}${tracked(r)}`);
     }
+    if (name === 'followups') return text(followupsText((await call(cfg, 'GET', '/api/v1/followups', null, 15000)).followups));
     if (name === 'campaigns' && args.id) return text(results(await call(cfg, 'GET', `/api/v1/campaigns/${encodeURIComponent(args.id)}${args.days ? `?days=${encodeURIComponent(args.days)}` : ''}`, null, 20000)));
     if (name === 'campaigns') {
       const d = await call(cfg, 'GET', '/api/v1/campaigns', null, 15000);
       const item = (x) => (x.ql ? `  ${x.id}  ${x.ql}` : `  ${x.id}  measure ${x.metric}${x.when && x.when !== 'any change' ? ` when ${x.when}` : ''}`);
       return text([`Metrics a measure can count: ${d.metrics.join(', ')}`, ...d.campaigns.map((c) => `\n${c.id}  ${c.name}  (${c.active ? 'deployed' : 'paused'}, ${progress(c)})  ${c.url}\n${c.items.map(item).join('\n')}`)].join('\n'));
     }
-    const r = await call(cfg, 'POST', args.id ? `/api/v1/campaigns/${encodeURIComponent(args.id)}` : '/api/v1/campaigns', { name: args.name, items: args.items, goal: args.goal }, 15000);
-    return text(!args.id ? `Saved, paused. A person deploys it at ${r.url}` : r.paused ? `Saved, and paused: its items changed. A person deploys it again at ${r.url}` : `Saved. ${r.url}`);
+    const r = await call(cfg, 'POST', args.id ? `/api/v1/campaigns/${encodeURIComponent(args.id)}` : '/api/v1/campaigns', { name: args.name, items: args.items, goal: args.goal, analysis: args.analysis, followups: args.followups }, 15000);
+    return text(`${!args.id ? `Saved, paused. A person deploys it at ${r.url}` : r.paused ? `Saved, and paused: its items changed. A person deploys it again at ${r.url}` : `Saved. ${r.url}`}${tracked(r)}`);
   } catch (e) {
     return text(e.status ? e.message : `ClaudeQL could not be reached at ${cfg.url}.`, true);
   }
 }
-const DATA_TOOLS = ['query', 'boards', 'save_board', 'campaigns', 'save_campaign'];
+const DATA_TOOLS = ['query', 'runs', 'boards', 'save_board', 'campaigns', 'save_campaign', 'followups'];
 
 async function callTool(name, args = {}) {
   if (DATA_TOOLS.includes(name)) return dataTool(name, args);

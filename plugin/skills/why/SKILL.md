@@ -45,6 +45,11 @@ Two splits at most. Filters: `project`, `person`, `team`, `model`, `skill`, `mcp
 - **Errors** are failed tool calls. They are not known per skill.
 - A cost per use is `cost` divided by `uses` from the same line.
 
+## Single runs
+
+A `SHOW` line gives totals. To see why a skill is expensive or slow, call the `runs` tool with `skill`: it lists the runs one by one, with cost, active minutes, prompts, failed calls, sub-agents and steps.
+Compare the expensive runs with the cheap ones and say what differs: the steps (skills called inside), the prompts the person wrote, the failed calls. Call `runs` with an `id` for the turns of one run.
+
 ## When the data cannot tell
 
 ClaudeQL holds counts and names only: no prompts, code, file paths or commands. It cannot say what a task was about, what filled the context, or why a use was large.
@@ -54,7 +59,7 @@ Say it in these words, or close to them: **"For now the data cannot tell us this
 1. **Offer a campaign.** Say what it would count and what it would ask the agents, in one sentence each.
 2. **Ask how many runs to collect.** Propose a number and let the person change it: 20 runs for one skill or server, 50 for a whole project or team. This is the campaign's goal.
 3. **On a yes, make it** with the `campaign` skill and that goal.
-4. **Say what happens next.** The campaign starts paused and a person deploys it on its page. That page shows a bar that fills as runs arrive. When the bar is full, the person is told at the start of a session, and the page has an "Ask Claude" button that brings the question back here with the data.
+4. **Say what happens next.** The campaign starts paused and a person deploys it on its page. That page shows a bar that fills as runs arrive. When the bar is full, the person is told at the start of a session, and the page has an "Analyze" button that brings the campaign back here with its data.
 
 A campaign collects from the runs after it is deployed. It never reaches runs that already happened.
 
@@ -66,6 +71,23 @@ A campaign collects from the runs after it is deployed. It never reaches runs th
 Call `campaigns` with the campaign's id.
 
 - If it is below its goal, say how many runs it has and how many it needs, give the early figures as early, and stop there.
-- If it has reached its goal, give the finding: the median and the top 10% of each measure, the rate of each yes/no question, the themes of each text question with their counts, and two or three answers quoted as written.
-- Then give one decision: what to change in the skill, the server or the way of working. Name the file or the setting when the answers point to one.
-- Offer to keep the campaign running to see whether the change worked. The figures include the period before, so a second read shows the difference.
+- If it has reached its goal, analyze it: the steps are below.
+
+## Analyzing a campaign that reached its goal
+
+The person pressed "Analyze" on the campaign's page, or asked what a campaign found. The page waits for what you save.
+
+1. **Read the results.** Call `campaigns` with the id. It gives each measure's figures, each question's rate or themes, the latest answers as written, and the analysis from before if there is one, with the number of runs that came in since.
+2. **Look at the runs behind them.** Call the `runs` tool with the `skill` or the `project` the campaign watches, and `days`. It lists the runs one by one. Find what the high ones have in common: a project, a person, a model, a time of day. Use `query` for the same number over a longer period.
+3. **Check what was done.** Call `followups`. A change that is done has its number before and after: say whether it worked.
+4. **Write the analysis.** Call `save_campaign` with the id and `analysis`: 3 to 6 slides, as a brief. The answer first, in one sentence with its numbers. Then one finding per slide: `title` states it with its number, `text` says what is behind it and quotes one or two answers as written, `ql` is the line that proves it. Then what the data still cannot tell. Saving an analysis does not pause the campaign.
+5. **Add follow-ups.** In the same call, send `followups`: each change the findings support, with the `ql` that will show whether it worked. One measure, no `BY`, as in `SHOW cost WHERE skill = "deploy"`. Name the file, the setting or the skill to change.
+6. **Answer** in the chat with the link, the answer in one sentence, and the first change to make.
+
+Say plainly what the sample allows:
+
+- **Under 10 runs**, report the rows as they are: each value, each answer. No median, no rate, no "most". Say that the sample is too small to conclude, and how many more runs would settle it.
+- **A question with few answers** is the same: "2 of 3 said no" is a count, not a rate.
+- A cause the answers do not name is a lead. Say so.
+
+When new runs came in since the last analysis, write it again from all of them and say what changed.

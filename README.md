@@ -30,7 +30,7 @@ Four skills let you work with your data from a Claude Code session:
 
 A campaign can have a goal: a number of runs to collect. Its page shows a bar that fills to the goal. When it is full, you are told at the start of a session, and "Ask Claude" on the page opens Claude Code with the question typed in.
 
-They use five more tools of the plugin: `query`, `boards`, `save_board`, `campaigns` and `save_campaign`. These are off until you turn on **Agent access** for the machine, on your page in ClaudeQL.
+They use six more tools of the plugin: `query`, `runs`, `boards`, `save_board`, `campaigns` and `save_campaign`. These are off until you turn on **Agent access** for the machine, on your page in ClaudeQL.
 
 ## What leaves your machine
 

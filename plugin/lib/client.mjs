@@ -3,6 +3,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 
 export const HOME = process.env.CLAUDEQL_HOME ?? path.join(os.homedir(), '.claudeql');
 export const STATE_DIR = path.join(HOME, 'sessions');
@@ -28,32 +30,43 @@ export function config() {
   return url && token ? { url, token, server } : null;
 }
 
-export async function call(cfg, method, route, body, timeoutMs = 4000) {
+/** A short name for one server and token: what was sent to one is not what another has. */
+export const targetOf = (cfg) => crypto.createHash('sha256').update(`${cfg.url}\n${cfg.token}`).digest('hex').slice(0, 16);
+
+/** gzip: the body goes compressed, for one that is too large as it is. An error carries the HTTP status, or none when the server was not reached. */
+export async function call(cfg, method, route, body, timeoutMs = 4000, { gzip = false } = {}) {
   const res = await fetch(`${cfg.url}${route}`, {
     method,
-    headers: { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(timeoutMs),
+    headers: { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json', ...(gzip && body ? { 'content-encoding': 'gzip' } : {}) },
+    body: body ? (gzip ? zlib.gzipSync(JSON.stringify(body)) : JSON.stringify(body)) : undefined,
+    signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error ?? `HTTP ${res.status}`), { status: res.status });
   return data;
 }
 
-/** Sends one task's answers, and any an earlier offline run left in the queue. Each task is sent on its own. */
-export async function sendAnswers(cfg, payload) {
+/**
+ * Sends one task's answers, and any an earlier offline run left in the queue. Each task is sent on its own.
+ * The new answers are written to the queue before anything is sent, and sent first: a hook that runs out of time loses none.
+ * deadline: a time after which nothing more is tried; what is left stays queued.
+ */
+export async function sendAnswers(cfg, payload, { deadline = Infinity } = {}) {
   const queued = fs.existsSync(QUEUE) ? fs.readFileSync(QUEUE, 'utf8').split('\n').filter(Boolean).slice(-200) : [];
-  const all = [...queued.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean), payload];
+  const all = [payload, ...queued.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean)];
+  fs.mkdirSync(HOME, { recursive: true });
+  fs.appendFileSync(QUEUE, `${JSON.stringify(payload)}\n`);
   const left = [];
   for (const p of all) {
+    const ms = Math.min(4000, deadline - Date.now());
+    if (ms < 300) { left.push(p); continue; }
     try {
-      await call(cfg, 'POST', '/api/v1/answers', p);
+      await call(cfg, 'POST', '/api/v1/answers', p, ms);
     } catch (e) {
       if (e.status === 401 || e.status === 400) continue; // retrying won't help
       left.push(p);
     }
   }
-  fs.mkdirSync(HOME, { recursive: true });
   if (left.length) fs.writeFileSync(QUEUE, `${left.map((p) => JSON.stringify(p)).join('\n')}\n`);
   else fs.rmSync(QUEUE, { force: true });
   return all.length - left.length;

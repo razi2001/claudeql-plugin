@@ -11,7 +11,9 @@ If a tool says agent access is off, give the person the link from the message an
 
 ## 1. Look
 
-Run these with the `query` tool. Use the last 30 days unless the person names a period.
+Start from the `followups` tool. It lists what earlier reviews, briefs and analyses asked for: what is open, what was done, and the number of each before and after. Open the review with it: what was done and what it changed, then what is still open. Do not propose again a change that is open, done or dropped.
+
+Then run these with the `query` tool. Use the last 30 days unless the person names a period.
 
 ```
 SHOW cost, tokens, sessions, minutes
@@ -39,6 +41,7 @@ Read `../why/signals.md`. It maps what the numbers show to a likely cause and a 
 - **What nobody watches.** A skill or server with a high cost or many uses and no campaign.
 - **What is ready.** A campaign that reached its goal and has not been read. Read it with `campaigns` and its id: it is a finding.
 - **What is unused.** A server with almost no calls.
+- **What did not work.** A follow-up that is done and whose number did not move. Say so, and look at why before you propose the next change.
 
 Keep the three findings with the most money or time behind them. A campaign that reached its goal is always one of them.
 
@@ -61,6 +64,7 @@ End with one question: which of the three to act on first. On a yes:
 
 - For a campaign, use the `campaign` skill with the goal. Say that it starts paused, that a person deploys it, that its page shows a bar filling to the goal, and that the person is told when it is full.
 - For a board, use the `board` skill.
+- For a change to track, save it as a follow-up with `save_board` or `save_campaign` on the view or the campaign it comes from, with the `SHOW` line that will show whether it worked.
 - For a change in the person's own files or settings, show the exact change and wait for their yes before you make it.
 
 ## What a good review is
