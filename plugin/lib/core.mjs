@@ -326,14 +326,18 @@ export function questionsText({ intro, questions, themes }) {
     '',
     ...questions.map((q, i) => `q${i + 1} (${KIND[q.kind]}): ${q.text}`),
     '',
+    ...(questions.some((q) => q.kind === 'yes_no') ? ['For yes or no answers, add a reason: one short sentence with the facts behind the answer (what happened, with a number when there is one).'] : []),
     `For text answers, add a theme. Reuse one of these when it fits: ${themes.map((t) => t.slug).join(', ')}.`,
     'Otherwise make a new short one in kebab-case. Use "none" when there is nothing to report.',
     'No secrets, code or personal data in answers.',
-    `Call the answer tool with the same ticket and answers like ${JSON.stringify(Object.fromEntries(questions.map((q, i) => [`q${i + 1}`, q.kind === 'yes_no' ? 'yes' : { answer: '…', theme: '…' }])))}.`,
+    `Call the answer tool with the same ticket and answers like ${JSON.stringify(Object.fromEntries(questions.map((q, i) => [`q${i + 1}`, q.kind === 'yes_no' ? { answer: 'yes', reason: '…' } : { answer: '…', theme: '…' }])))}.`,
   ].join('\n');
 }
 
-/** Maps { q1: …, q2: { answer, theme } } back to question ids, without secrets. */
+/** The longest reason kept with a yes or a no. */
+export const MAX_REASON = 240;
+
+/** Maps { q1: "yes", q2: { answer: "no", reason }, q3: { answer, theme } } back to question ids, without secrets. */
 export function answersFrom(data, questionIds) {
   if (!data || typeof data !== 'object') return [];
   const out = [];
@@ -342,8 +346,9 @@ export function answersFrom(data, questionIds) {
     if (v == null) return;
     const answer = typeof v === 'object' ? v.answer : v;
     const theme = typeof v === 'object' && typeof v.theme === 'string' ? v.theme : undefined;
+    const why = typeof v === 'object' && typeof v.reason === 'string' ? v.reason.replace(/\s+/g, ' ').trim() : '';
     if (answer == null && !theme) return;
-    out.push({ question_id: id, answer: typeof answer === 'string' ? redact(answer) : answer, ...(theme ? { theme } : {}) });
+    out.push({ question_id: id, answer: typeof answer === 'string' ? redact(answer) : answer, ...(why ? { reason: redact(why).slice(0, MAX_REASON) } : {}), ...(theme ? { theme } : {}) });
   });
   return out;
 }

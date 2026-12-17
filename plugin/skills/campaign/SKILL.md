@@ -28,7 +28,8 @@ ASK yes/no "Did the tests pass on the first run?" WHEN command ~ "npm test" EVER
 ASK text "What was missing from the skill?" WHEN skill = "deploy" AND errors >= 1 COOLDOWN 1d
 ```
 
-- `yes/no` gives a rate. `text` gives themes. Ask `text` only when you need the reason.
+- `yes/no` gives a rate, and each answer comes back with a one-line reason. `text` gives themes.
+- Prefer `yes/no` when the person needs a rate and the why. Word it so the reason is the interesting part: "Did the tests pass on the first run?", not "Were there tests?". Ask `text` when no yes or no fits.
 - A question is 160 characters at most. Ask about one thing.
 - Add `"good": "no"` to an item when "no" is the good answer. Add `"problems": true` to a text question whose answers are blockers.
 

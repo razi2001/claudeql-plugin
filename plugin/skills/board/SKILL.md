@@ -22,6 +22,8 @@ When the person asks a question ("where can I save time and money?", "why did co
 
 Do the analysis before you write a slide. Run `query` until you know what drives the number, and read `../why/signals.md` for what each signal means and its fix.
 
+Before you write the brief of a view that exists, call `boards` with its id and read "Campaigns of this view": what each campaign measured and what the agents answered, with their reasons. Cite it in the slide it supports, as in "2 of 2 runs said no: the build failed on a missing env var".
+
 Before you write a brief, call the `followups` tool. It lists what earlier briefs asked for: what is open, what was done, and the number of each before and after. When something was done, the first slide says so with its numbers: "Explore runs on Haiku since 9 Dec: its cost went from $310 to $190 a week." Do not propose again a change that is done or dropped.
 
 A brief has 3 to 6 slides, in this order:

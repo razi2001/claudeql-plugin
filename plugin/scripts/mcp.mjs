@@ -17,7 +17,7 @@ const TOOLS = [
   },
   {
     name: 'answer',
-    description: 'ClaudeQL: sends your answers to the questions in the stop message. answers maps q1, q2… to "yes", "no", or { answer, theme }.',
+    description: 'ClaudeQL: sends your answers to the questions in the stop message. answers maps q1, q2… to { answer: "yes" or "no", reason } for a yes or no question (one short sentence of facts; a bare "yes" or "no" still counts), or { answer, theme } for a text one.',
     inputSchema: {
       type: 'object',
       properties: { ticket: { type: 'string' }, answers: { type: 'object', additionalProperties: true } },
@@ -47,7 +47,7 @@ With an id: that run with its models, MCP servers and turns, and what the agent 
   },
   {
     name: 'boards',
-    description: 'ClaudeQL: with no id, lists the boards. With an id, returns that board: its blocks, their SHOW lines and their data.',
+    description: 'ClaudeQL: with no id, lists the boards. With an id, returns that board: its blocks, their SHOW lines and their data, then the campaigns that belong to it with what they measured and what the agents answered.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
   },
   {
@@ -122,7 +122,8 @@ function results(c) {
       lines.push(`\n${it.id}  ${it.text}${it.when && it.when !== 'any change' ? ` when ${it.when}` : ''}`,
         it.n ? `  ${it.n} runs · median ${it.median} · average ${it.avg} · top 10% from ${it.p90} · max ${it.max} ${it.unit}${it.before == null ? '' : ` · average of the period before ${it.before}`}` : '  No runs.');
     } else if (it.kind === 'yes_no') {
-      lines.push(`\n${it.id}  ${it.ql}`, it.n ? `  ${it.n} answers · ${pct(it.rate)} answered ${it.good} (${it.pos} of ${it.pos + it.neg})${it.before == null ? '' : ` · ${pct(it.before)} in the period before`}` : `  No answers. Asked ${it.asked} times.`);
+      lines.push(`\n${it.id}  ${it.ql}`, it.n ? `  ${it.n} answers · ${pct(it.rate)} answered ${it.good} (${it.pos} of ${it.pos + it.neg})${it.before == null ? '' : ` · ${pct(it.before)} in the period before`}` : `  No answers. Asked ${it.asked} times.`,
+        ...(it.reasons ?? []).map((a) => `  - ${a.at.slice(0, 10)}${a.project ? ` ${a.project}` : ''} ${a.answer}: ${String(a.reason).replace(/\s+/g, ' ')}`));
     } else {
       lines.push(`\n${it.id}  ${it.ql}`, it.n ? `  ${it.n} answers. Themes: ${it.themes.map((t) => `${t.label} (${t.count})`).join(', ') || 'none'}` : `  No answers. Asked ${it.asked} times.`,
         ...it.answers.map((a) => `  - ${a.at.slice(0, 10)}${a.project ? ` ${a.project}` : ''}${a.theme ? ` [${a.theme}]` : ''}: ${String(a.text).replace(/\s+/g, ' ').slice(0, 300)}`));
@@ -155,7 +156,19 @@ function runText(r) {
     `Models (tokens): ${models}`, `Steps: ${counts(r.steps)}`, `MCP servers: ${counts(r.mcps)}`,
     ...(r.tasks.length ? ['Turns:'] : ['No turn was reported for this run.']),
     ...r.tasks.flatMap((t) => [`  ${utc(t.at).slice(11)}  ${t.minutes} min  ${usd(t.cost)}  ${t.tool_calls} tool calls  ${t.errors} failed${t.skills.length ? `  skills: ${t.skills.join(', ')}` : ''}`,
-      ...t.answers.map((a) => `    ${a.question} ${a.theme_label ? `[${a.theme_label}] ` : ''}${String(a.answer ?? '').replace(/\s+/g, ' ').slice(0, 300)}`)])].join('\n');
+      ...t.answers.map((a) => `    ${a.question} ${a.theme_label ? `[${a.theme_label}] ` : ''}${String(a.answer ?? '').replace(/\s+/g, ' ').slice(0, 300)}${a.reason ? `: ${a.reason}` : ''}`)])].join('\n');
+}
+/** The campaigns that belong to a view, with what each item collected: what the agents measured and answered. */
+function viewCampaigns(list) {
+  if (!list?.length) return [];
+  const item = (it) => {
+    if (it.type === 'measure') return [`  Measured  ${it.text}: ${!it.n ? 'no runs' : it.flag ? `${Math.round((it.avg ?? 0) * 100)}% of ${it.n} runs` : `median ${it.median} · p90 ${it.p90} ${it.unit} · ${it.n} runs`}`];
+    const head = `  Question  ${it.text}: `;
+    if (!it.answers) return [`${head}no answers, asked ${it.asked} times`];
+    if (it.kind === 'yes_no') return [`${head}yes ${it.yes} · no ${it.no} (${it.good} is the good answer)`, ...it.reasons.map((r) => `    - ${r.answer}: ${r.reason}`)];
+    return [`${head}${it.answers} answers. Themes: ${it.themes.map((t) => `${t.label} (${t.count})`).join(', ') || 'none'}`, ...it.latest.map((a) => `    - ${String(a.text).replace(/\s+/g, ' ')}`)];
+  };
+  return ['\nCampaigns of this view:', ...list.flatMap((c) => [`${c.id}  ${c.name}  (${c.status.line})  ${c.url}`, ...(c.status.collected || c.status.answers ? c.items.flatMap(item) : [])])];
 }
 /** One slide of a brief or an analysis. */
 const slide = (s, i) => `${i + 1}. ${s.title}\n   ${s.text}${s.ql ? `\n   ${s.ql}` : ''}${s.campaign ? `\n   campaign ${s.campaign.id ?? s.campaign}` : ''}${s.ask ? `\n   ask: ${s.ask}` : ''}`;
@@ -200,7 +213,7 @@ async function dataTool(name, args) {
       }
       const b = await call(cfg, 'GET', `/api/v1/boards/${encodeURIComponent(args.id)}`, null, 20000);
       const brief = b.brief ? [`\nBrief, written ${b.brief.written.slice(0, 10)}:`, ...b.brief.slides.map(slide)] : [];
-      return text([`${b.name}  ${b.url}`, ...b.blocks.map((x, i) => `\n${i + 1}. ${x.type} w${x.w} "${x.title}"\n${x.type === 'text' ? x.text : x.error ? `${x.ql}\nError: ${x.error}` : table(x.data)}`), ...brief].join('\n'));
+      return text([`${b.name}  ${b.url}`, ...b.blocks.map((x, i) => `\n${i + 1}. ${x.type} w${x.w} "${x.title}"\n${x.type === 'text' ? x.text : x.error ? `${x.ql}\nError: ${x.error}` : table(x.data)}`), ...viewCampaigns(b.campaigns), ...brief].join('\n'));
     }
     if (name === 'save_board') {
       const body = { name: args.name, days: args.days, blocks: args.blocks, brief: args.brief, followups: args.followups };
@@ -232,7 +245,7 @@ async function callTool(name, args = {}) {
     let data = args.answers;
     if (typeof data === 'string') { try { data = JSON.parse(data); } catch { data = null; } }
     const answers = answersFrom(data, t.questions.map((q) => q.id));
-    if (!answers.length) return text('No answers found. Send answers like {"q1":"yes","q2":{"answer":"…","theme":"…"}}.', true);
+    if (!answers.length) return text('No answers found. Send answers like {"q1":{"answer":"yes","reason":"…"},"q2":{"answer":"…","theme":"…"}}.', true);
     const cfg = config();
     if (cfg) await sendAnswers(cfg, { task_id: t.taskId, project: t.project, agent: 'claude-code', at: new Date().toISOString(), answers });
     markAnswered(args.ticket, t);
