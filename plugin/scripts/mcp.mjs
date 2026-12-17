@@ -69,7 +69,7 @@ The list replaces the open follow-ups of this view. Done and dropped ones stay, 
   },
   {
     name: 'campaigns',
-    description: 'ClaudeQL: with no id, lists the campaigns: what each collects, how many runs it has against its goal, and the metrics a measure can count. With an id, returns what that campaign collected: the figures of each measure, the rate or themes of each question, and the latest written answers. Also its analysis when one was written, and how many runs came in since.',
+    description: 'ClaudeQL: with no id, lists the campaigns: what each collects, how many runs it has against its goal (with questions, the runs where one was asked), and the metrics a measure can count. With an id, returns what that campaign collected: the figures of each measure, the rate or themes of each question, and the latest written answers. Also its analysis when one was written, and how many runs came in since.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' }, days: { type: 'number', description: 'The period of the results: 7, 30 or 90.' } } },
   },
   {
@@ -79,7 +79,7 @@ items: up to 12. A question is { ql: 'ASK yes/no "Did the tests pass?" WHEN comm
 A measure is { metric, when }: metric from the campaigns tool, when like 'errors >= 1 AND skill = "deploy"' or left out for every task.
 WHEN conditions: edits, commands, tool_calls, errors, retries, tokens, minutes (>= n); files ~ "glob"; command ~ "text"; skill or skill = "name"; mcp or mcp = "name"; routine or routine = "name" (the task is a run of that scheduled task); interrupted. Pace: EVERY n TASKS, CHANCE n%, COOLDOWN 4h.
 To keep the data of an item when replacing items, send it with its id.
-goal: how many runs to collect before the data is worth reading, such as 20. The campaign's page shows a bar that fills up to it, and the person is told at the start of a session once it is reached. 0 removes the goal.
+goal: how many runs to collect before the data is worth reading, such as 20. With questions, only the runs where one was asked count, so it is the number of answers wanted. The campaign's page shows a bar that fills up to it, and the person is told at the start of a session once it is reached. 0 removes the goal.
 analysis: what the collected data shows, written once the goal is reached: up to 8 slides of { title, text, ql, type, ask }, as the brief of save_board. The campaign's page shows it first. It never pauses the campaign. null removes it.
 followups: the changes the analysis asks for, up to 8 of { title, text, ql, days, ask }, as in save_board. The list replaces the open follow-ups of this campaign.`,
     inputSchema: {
@@ -116,7 +116,7 @@ function results(c) {
   const lines = [`${c.name}  (${c.active ? 'deployed' : 'paused'}, ${progress(c)})  ${c.url}`, `Last ${c.days} days: ${c.runs} runs${c.lastData ? `, last data ${c.lastData.slice(0, 10)}` : ''}.`];
   if (c.analysis?.newRuns) lines.push(`${c.analysis.newRuns} new runs since the analysis.`);
   if (c.goal && c.collected < c.goal) lines.push(`Not enough data yet: ${c.goal - c.collected} more runs to the goal. Figures below are early.`);
-  if (!c.collected) lines.push(c.active ? 'No run has matched yet.' : 'It is paused: a person deploys it on its page.');
+  if (!c.collected) lines.push(!c.active ? 'It is paused: a person deploys it on its page.' : c.runs ? 'No question was asked yet: the goal counts the runs where one was.' : 'No run has matched yet.');
   for (const it of c.items) {
     if (it.type === 'measure') {
       lines.push(`\n${it.id}  ${it.text}${it.when && it.when !== 'any change' ? ` when ${it.when}` : ''}`,
@@ -168,7 +168,7 @@ function viewCampaigns(list) {
     if (it.kind === 'yes_no') return [`${head}yes ${it.yes} · no ${it.no} (${it.good} is the good answer)`, ...it.reasons.map((r) => `    - ${r.answer}: ${r.reason}`)];
     return [`${head}${it.answers} answers. Themes: ${it.themes.map((t) => `${t.label} (${t.count})`).join(', ') || 'none'}`, ...it.latest.map((a) => `    - ${String(a.text).replace(/\s+/g, ' ')}`)];
   };
-  return ['\nCampaigns of this view:', ...list.flatMap((c) => [`${c.id}  ${c.name}  (${c.status.line})  ${c.url}`, ...(c.status.collected || c.status.answers ? c.items.flatMap(item) : [])])];
+  return ['\nCampaigns of this view:', ...list.flatMap((c) => [`${c.id}  ${c.name}  (${c.status.line})  ${c.url}`, ...(c.status.runs || c.status.collected || c.status.answers ? c.items.flatMap(item) : [])])];
 }
 /** One slide of a brief or an analysis. */
 const slide = (s, i) => `${i + 1}. ${s.title}\n   ${s.text}${s.ql ? `\n   ${s.ql}` : ''}${s.campaign ? `\n   campaign ${s.campaign.id ?? s.campaign}` : ''}${s.ask ? `\n   ask: ${s.ask}` : ''}`;
