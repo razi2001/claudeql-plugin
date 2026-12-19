@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 export const HOME = process.env.CLAUDEQL_HOME ?? path.join(os.homedir(), '.claudeql');
 export const STATE_DIR = path.join(HOME, 'sessions');
@@ -20,9 +21,19 @@ export function writeJsonFile(file, value) {
   fs.renameSync(tmp, file);
 }
 
+/**
+ * The cloud copy: a private copy of this plugin on the person's claude.ai account, which every cloud session loads.
+ * It holds its server and token in cloud.json, as a cloud environment has no settings of the person's. It works in the cloud
+ * only: on a machine, where claude.ai can install the same copy, the machine's own plugin counts the sessions.
+ */
+export const CLOUD_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cloud.json');
+
 export function config() {
+  const copy = readJsonFile(process.env.CLAUDEQL_CLOUD_FILE ?? CLOUD_FILE, null);
+  if (copy && process.env.CLAUDE_CODE_REMOTE !== 'true') return null;
   // The tool's process may not get Claude Code's settings env: read the same two keys from the settings file then.
-  const file = readJsonFile(process.env.CLAUDEQL_SETTINGS ?? path.join(os.homedir(), '.claude', 'settings.json'), {})?.env ?? {};
+  const file = { ...(readJsonFile(process.env.CLAUDEQL_SETTINGS ?? path.join(os.homedir(), '.claude', 'settings.json'), {})?.env ?? {}),
+    ...(copy ? { CLAUDEQL_URL: copy.url, CLAUDEQL_TOKEN: copy.token } : {}) };
   const get = (k) => process.env[`CLAUDEQL_${k}`] || file[`CLAUDEQL_${k}`] || '';
   const url = get('URL').replace(/\/+$/, '');
   const token = get('TOKEN');
