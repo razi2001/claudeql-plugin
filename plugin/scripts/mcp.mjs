@@ -94,6 +94,18 @@ followups: the changes the analysis asks for, up to 8 of { title, text, ql, days
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, person: { type: 'string' }, days: { type: 'number' } } },
   },
   {
+    name: 'save_routines',
+    description: `ClaudeQL: sends the person's cloud routines, so ClaudeQL lists every one, even one that never sent data. Read them first with the RemoteTrigger tool (action list) and send the whole list: a routine left out is removed.
+Per routine: name, schedule (its cron line as claude.ai gives it), enabled, id (its trig_ id), last_run_at (when claude.ai last ran it, ISO time). Never send a prompt.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        routines: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, schedule: { type: 'string' }, enabled: { type: 'boolean' }, id: { type: 'string' }, last_run_at: { type: 'string' } }, required: ['name'] } },
+      },
+      required: ['routines'],
+    },
+  },
+  {
     name: 'followups',
     description: 'ClaudeQL: lists every follow-up of the views and campaigns: open, done or dropped, with the number of its SHOW line before and over the last days. A done one also has the number over the days after it was done, once they have passed. Read it before you propose changes: it says what was done and whether it worked.',
     inputSchema: { type: 'object', properties: {} },
@@ -248,6 +260,11 @@ async function dataTool(name, args) {
       for (const k of ['project', 'person']) if (typeof args[k] === 'string' && args[k].trim()) q.set(k, args[k].trim());
       return text(contextText(await call(cfg, 'GET', `/api/v1/context?${q}`, null, 20000)));
     }
+    if (name === 'save_routines') {
+      const list = (Array.isArray(args.routines) ? args.routines : []).map((r) => ({ name: r?.name, schedule: r?.schedule, enabled: r?.enabled, id: r?.id, last_run_at: r?.last_run_at }));
+      const r = await call(cfg, 'POST', '/api/v1/routines', { kind: 'cloud', routines: list }, 15000);
+      return text(`Saved ${r.saved} cloud ${r.saved === 1 ? 'routine' : 'routines'}. They show at ${cfg.url.replace(/\/$/, '')}/#/routines (on the web app's address).`);
+    }
     if (name === 'followups') return text(followupsText((await call(cfg, 'GET', '/api/v1/followups', null, 15000)).followups));
     if (name === 'campaigns' && args.id) return text(results(await call(cfg, 'GET', `/api/v1/campaigns/${encodeURIComponent(args.id)}${args.days ? `?days=${encodeURIComponent(args.days)}` : ''}`, null, 20000)));
     if (name === 'campaigns') {
@@ -261,7 +278,7 @@ async function dataTool(name, args) {
     return text(e.status ? e.message : `ClaudeQL could not be reached at ${cfg.url}.`, true);
   }
 }
-const DATA_TOOLS = ['query', 'runs', 'boards', 'save_board', 'campaigns', 'save_campaign', 'followups', 'context'];
+const DATA_TOOLS = ['query', 'runs', 'boards', 'save_board', 'campaigns', 'save_campaign', 'followups', 'context', 'save_routines'];
 
 async function callTool(name, args = {}) {
   if (DATA_TOOLS.includes(name)) return dataTool(name, args);

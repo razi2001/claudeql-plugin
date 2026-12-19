@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { config, call, targetOf, readJsonFile, writeJsonFile, HOME } from '../lib/client.mjs';
-import { transcriptsRoot, listTranscripts, collectUsage, connectorNames, dayOf, dayStart } from '../lib/usage.mjs';
+import { transcriptsRoot, listTranscripts, collectUsage, connectorNames, dayOf, dayStart, scheduledTasks } from '../lib/usage.mjs';
 import { projectNames } from '../lib/project.mjs';
 
 const FILE = path.join(HOME, 'usage.json');
@@ -100,6 +100,11 @@ try {
         // A cloud run names its claude.ai session, so the person who ran it can open it from ClaudeQL.
         if (cloud) for (const r of runs) r.remote = process.env.CLAUDE_CODE_REMOTE_SESSION_ID;
         names0.save();
+        // This machine's scheduled tasks, by name, so each shows before its first run. A cloud machine has none.
+        if (!cloud) {
+          const tasks = scheduledTasks(path.join(path.dirname(transcriptsRoot()), 'scheduled-tasks'));
+          if (tasks) await call(cfg, 'POST', '/api/v1/routines', { kind: 'scheduled', routines: tasks }, 8000).catch(() => {});
+        }
         const fromDay = dayOf(from);
         // Only the names of connectors that were used, or that sat in a session's context.
         const used = new Set(rows.flatMap((r) => [...Object.keys(r.mcps), ...Object.keys(r.context?.servers ?? {})]));

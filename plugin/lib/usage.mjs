@@ -144,6 +144,26 @@ function newContext() {
   return { parts: Object.fromEntries(CONTEXT_PARTS.map((k) => [k, 0])), servers: new Map(), skills: new Map(), memory: new Map(), seen: new Set(), shaped: false, requests: 0, start: 0, calls: new Map(), uses: new Map() };
 }
 const ctxServer = (c, name) => { let x = c.servers.get(name); if (!x) c.servers.set(name, x = { tokens: 0, tools: 0 }); return x; };
+/**
+ * The scheduled tasks of the desktop app on this machine: one folder each, under ~/.claude/scheduled-tasks, named in its SKILL.md.
+ * Names only. null when the folder is missing, so nothing is sent and nothing is removed.
+ */
+export function scheduledTasks(dir = path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude'), 'scheduled-tasks')) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return null; }
+  const out = [];
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    let name = e.name;
+    try {
+      const head = fs.readFileSync(path.join(dir, e.name, 'SKILL.md'), 'utf8').slice(0, 2000);
+      name = head.match(/^---[\s\S]*?^name:\s*(.+?)\s*$/m)?.[1]?.replace(/^["']|["']$/g, '') || name;
+    } catch { continue; }
+    out.push({ name: name.slice(0, 80) });
+  }
+  return out.slice(0, 200);
+}
+
 /** Counts a thing once per session: a compaction or a resume lists it again. */
 const once = (c, key) => (c.seen.has(key) ? false : (c.seen.add(key), true));
 
