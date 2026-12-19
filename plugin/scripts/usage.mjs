@@ -97,6 +97,8 @@ try {
         const from = SHORT_LIVED ? dayStart(now, 1) : Number.isFinite(sent) ? Math.max(oldest, dayStart(sent, 1)) : oldest;
         const names0 = projectNames();
         const { rows, runs } = collectUsage(listTranscripts(transcriptsRoot(), from), from, names0.projectOf, { routine: ROUTINE });
+        // A cloud run names its claude.ai session, so the person who ran it can open it from ClaudeQL.
+        if (cloud) for (const r of runs) r.remote = process.env.CLAUDE_CODE_REMOTE_SESSION_ID;
         names0.save();
         const fromDay = dayOf(from);
         // Only the names of connectors that were used, or that sat in a session's context.
