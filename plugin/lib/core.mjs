@@ -110,7 +110,7 @@ const modelName = (v) => (typeof v === 'string' && v && !v.startsWith('<') ? v.r
 
 const empty = (offset) => ({
   offset, edits: 0, commands: 0, skills: [], mcps: [], errors: 0, interrupts: 0, retries: 0, tokens: 0, minutes: 0, toolCalls: 0, models: {},
-  files: [], commandLines: [], work: 0, lastText: null, routine: null, takeovers: [], prompts: 0, ticks: [], activeMs: 0,
+  files: [], commandLines: [], work: 0, lastText: null, routine: null, takeovers: [], prompts: 0, ticks: [], activeMs: 0, opening: null,
 });
 
 const textOf = (content) => (typeof content === 'string' ? content
@@ -173,6 +173,8 @@ export function readTranscript(file, offset = 0, turn = { skills: 0, calls: 0 },
         if (isUser) {
           const said = textOf(content);
           if (said.includes(INTERRUPTED)) r.interrupts++;
+          // The first prompt of the stretch: a cloud run is matched to its routine by its fingerprint. It is not sent.
+          if (r.opening == null && said.trim()) r.opening = said;
           if (personPrompt(o, content, said)) { r.prompts++; r.takeovers.push({ prompt: true }); if (!/^\s*<command-/.test(said)) { turn.skills = 0; turn.calls = 0; } }
           // A typed slash command: the message itself begins with the command tags. A file or a tool result that quotes them does not.
           if (!o.isSidechain && !o.agentId && /^\s*<command-(?:name|message)>/.test(said)) {

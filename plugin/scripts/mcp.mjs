@@ -5,7 +5,8 @@
 // query, runs, boards, save_board, campaigns, save_campaign, followups, context: read the workspace's numbers and write boards, campaigns, analyses and follow-ups.
 // They work on a machine whose person turned agent access on; the server says where when it is off.
 import readline from 'node:readline';
-import { config, call, sendAnswers } from '../lib/client.mjs';
+import { config, call, sendAnswers, HOME } from '../lib/client.mjs';
+import { routineEntry, writeCloudRoutines } from '../lib/routines.mjs';
 import { questionsText, answersFrom } from '../lib/core.mjs';
 import { readTicket, markAnswered } from '../lib/tickets.mjs';
 
@@ -96,11 +97,11 @@ followups: the changes the analysis asks for, up to 8 of { title, text, ql, days
   {
     name: 'save_routines',
     description: `ClaudeQL: sends the person's cloud routines, so ClaudeQL lists every one, even one that never sent data. Read them first with the RemoteTrigger tool (action list) and send the whole list: a routine left out is removed.
-Per routine: name, schedule (its cron line as claude.ai gives it), enabled, id (its trig_ id), last_run_at (when claude.ai last ran it, ISO time). Never send a prompt.`,
+Per routine: name, schedule (its cron line as claude.ai gives it), enabled, id (its trig_ id), last_run_at (when claude.ai last ran it, ISO time), and prompt (its prompt, the first event's message content). The prompt never leaves this machine: only a fingerprint of it is sent, which tells ClaudeQL which routine a cloud run belongs to.`,
     inputSchema: {
       type: 'object',
       properties: {
-        routines: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, schedule: { type: 'string' }, enabled: { type: 'boolean' }, id: { type: 'string' }, last_run_at: { type: 'string' } }, required: ['name'] } },
+        routines: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, schedule: { type: 'string' }, enabled: { type: 'boolean' }, id: { type: 'string' }, last_run_at: { type: 'string' }, prompt: { type: 'string' } }, required: ['name'] } },
       },
       required: ['routines'],
     },
@@ -261,7 +262,8 @@ async function dataTool(name, args) {
       return text(contextText(await call(cfg, 'GET', `/api/v1/context?${q}`, null, 20000)));
     }
     if (name === 'save_routines') {
-      const list = (Array.isArray(args.routines) ? args.routines : []).map((r) => ({ name: r?.name, schedule: r?.schedule, enabled: r?.enabled, id: r?.id, last_run_at: r?.last_run_at }));
+      const list = (Array.isArray(args.routines) ? args.routines : []).map(routineEntry).filter(Boolean);
+      writeCloudRoutines(HOME, list);
       const r = await call(cfg, 'POST', '/api/v1/routines', { kind: 'cloud', routines: list }, 15000);
       return text(`Saved ${r.saved} cloud ${r.saved === 1 ? 'routine' : 'routines'}. They show at ${cfg.url.replace(/\/$/, '')}/#/routines (on the web app's address).`);
     }

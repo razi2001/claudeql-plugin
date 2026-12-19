@@ -15,6 +15,7 @@ import { readTranscript, lastStop, activeMs, matchRules, stopReason, parseAnswer
 import { openTicket, readTicket, closeTicket, cleanTickets } from '../lib/tickets.mjs';
 import { keepTask, dropTask, replayTasks } from '../lib/outbox.mjs';
 import { projectNames } from '../lib/project.mjs';
+import { routineByPrompt } from '../lib/routines.mjs';
 
 // hooks.json gives the hook 10 seconds. Everything is done, and its answer written, this long after it started.
 const DEADLINE = Date.now() + 8500;
@@ -173,6 +174,11 @@ async function stop(input, cfg) {
   addSubagents(input.transcript_path, state, read, ticks, since);
   read.activeMs = activeMs(ticks);
   read.minutes = Math.round(read.activeMs / 60000);
+  // A cloud run with no CLAUDEQL_ROUTINE: its opening prompt says which routine it is, once per session.
+  if (CLOUD && !ROUTINE && !state.session.routine && !state.session.named && read.opening && left() > 4000) {
+    state.session.named = true;
+    read.routine ??= await routineByPrompt(cfg, call, read.opening, Math.min(1500, left() - 3000));
+  }
   addTurn(state.session, read);
   state.session.run = `${sid}:${state.session.runs ?? 0}`;
   state.at = Date.now();

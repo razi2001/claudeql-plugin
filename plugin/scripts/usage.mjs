@@ -12,6 +12,8 @@ import crypto from 'node:crypto';
 import { config, call, targetOf, readJsonFile, writeJsonFile, HOME } from '../lib/client.mjs';
 import { transcriptsRoot, listTranscripts, collectUsage, connectorNames, dayOf, dayStart, scheduledTasks } from '../lib/usage.mjs';
 import { projectNames } from '../lib/project.mjs';
+import { readTranscript } from '../lib/core.mjs';
+import { routineByPrompt, readCloudRoutines } from '../lib/routines.mjs';
 
 const FILE = path.join(HOME, 'usage.json');
 const MACHINE = path.join(HOME, 'machine');
@@ -96,7 +98,10 @@ try {
         const sent = state.sentDay ? new Date(`${state.sentDay}T00:00:00`).getTime() : NaN;
         const from = SHORT_LIVED ? dayStart(now, 1) : Number.isFinite(sent) ? Math.max(oldest, dayStart(sent, 1)) : oldest;
         const names0 = projectNames();
-        const { rows, runs } = collectUsage(listTranscripts(transcriptsRoot(), from), from, names0.projectOf, { routine: ROUTINE });
+        const files = listTranscripts(transcriptsRoot(), from);
+        // A cloud run with no CLAUDEQL_ROUTINE is named by its opening prompt.
+        const named = cloud && !ROUTINE ? await routineByPrompt(cfg, call, files.map((f) => readTranscript(f, 0).opening).find(Boolean), 3000) : null;
+        const { rows, runs } = collectUsage(files, from, names0.projectOf, { routine: ROUTINE ?? named });
         // A cloud run names its claude.ai session, so the person who ran it can open it from ClaudeQL.
         if (cloud) for (const r of runs) r.remote = process.env.CLAUDE_CODE_REMOTE_SESSION_ID;
         names0.save();
@@ -104,6 +109,8 @@ try {
         if (!cloud) {
           const tasks = scheduledTasks(path.join(path.dirname(transcriptsRoot()), 'scheduled-tasks'));
           if (tasks) await call(cfg, 'POST', '/api/v1/routines', { kind: 'scheduled', routines: tasks }, 8000).catch(() => {});
+          const clouds = readCloudRoutines(HOME);
+          if (clouds) await call(cfg, 'POST', '/api/v1/routines', { kind: 'cloud', routines: clouds }, 8000).catch(() => {});
         }
         const fromDay = dayOf(from);
         // Only the names of connectors that were used, or that sat in a session's context.
