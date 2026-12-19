@@ -8,7 +8,8 @@ import crypto from 'node:crypto';
 
 /** A prompt's fingerprint: spaces folded, so a copy that wraps lines differently matches. Never the text. */
 export function promptFp(text) {
-  const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  // claude.ai adds notes to the prompt of a run, such as when it fired: they are not the routine's prompt.
+  const t = String(text ?? '').replace(/<system-reminder>[\s\S]*?(<\/system-reminder>|$)/g, ' ').replace(/\s+/g, ' ').trim();
   return t ? crypto.createHash('sha256').update(t).digest('hex').slice(0, 32) : null;
 }
 
