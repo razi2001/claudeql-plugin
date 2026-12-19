@@ -19,7 +19,7 @@ const LOCK = path.join(HOME, 'usage.lock');
 const DAYS = 30;
 const EVERY = 600000;
 // What a send holds. A machine that last sent an older shape sends its 30 days again, so the new parts reach the days already sent.
-const SHAPE = 4;
+const SHAPE = 5;
 // A cloud session lives in a machine that is thrown away after the run: it sends every time, and only its own days.
 const ROUTINE = (process.env.CLAUDEQL_ROUTINE ?? '').trim().slice(0, 80) || null;
 const SHORT_LIVED = Boolean(ROUTINE) || process.env.CLAUDEQL_SHORT_LIVED === '1' || process.env.CLAUDE_CODE_REMOTE === 'true';
@@ -99,8 +99,8 @@ try {
         const { rows, runs } = collectUsage(listTranscripts(transcriptsRoot(), from), from, names0.projectOf, { routine: ROUTINE });
         names0.save();
         const fromDay = dayOf(from);
-        // Only the names of connectors that were used.
-        const used = new Set(rows.flatMap((r) => Object.keys(r.mcps)));
+        // Only the names of connectors that were used, or that sat in a session's context.
+        const used = new Set(rows.flatMap((r) => [...Object.keys(r.mcps), ...Object.keys(r.context?.servers ?? {})]));
         const names = connectorNames(new Set([...used].filter((k) => k.startsWith('connector-'))));
         /**
          * One call. The server replaces the days it gets rows for, so rows are only ever split between days.

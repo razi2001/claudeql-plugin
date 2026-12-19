@@ -20,6 +20,19 @@ export function mcpServer(tool) {
   if (!server || OWN_MCP.has(server) || APP_MCP.has(server) || server.startsWith('ccd_')) return null;
   return UUID.test(server) ? `connector-${server.slice(0, 8).toLowerCase()}` : server;
 }
+/**
+ * The server a tool or a server name belongs to, for what fills the context window: every server counts there, the
+ * app's own too. The desktop app's many ccd_ servers are one, claude-app; this plugin's are claudeql.
+ * server: the part between the first two "__" of a tool's name, or a server's name as Claude Code lists it.
+ */
+export function contextServer(server) {
+  if (!server) return null;
+  if (OWN_MCP.has(server)) return 'claudeql';
+  if (server.startsWith('ccd_')) return 'claude-app';
+  return UUID.test(server) ? `connector-${server.slice(0, 8).toLowerCase()}` : server.slice(0, 80);
+}
+/** A server the Claude apps add by themselves, which nobody chose and few can take away. */
+export const appServer = (name) => name === 'claude-app' || APP_MCP.has(name);
 /** Slash commands that come with Claude Code. Typing one is not running a skill. */
 export const BUILT_IN_COMMANDS = new Set(['add-dir', 'agents', 'bug', 'clear', 'compact', 'config', 'context', 'cost', 'doctor', 'effort', 'exit',
   'export', 'fast', 'feedback', 'help', 'hooks', 'ide', 'login', 'logout', 'mcp', 'memory', 'model', 'output-style', 'permissions',

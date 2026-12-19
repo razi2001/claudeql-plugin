@@ -2,7 +2,7 @@
 // The ClaudeQL tool: a small MCP server over stdio.
 // questions: what the team asks about the task just finished. answer: sends the answers.
 // The Stop hook holds the stop and gives the questions; the agent calls answer once, so no answers appear in the chat.
-// query, runs, boards, save_board, campaigns, save_campaign, followups: read the workspace's numbers and write boards, campaigns, analyses and follow-ups.
+// query, runs, boards, save_board, campaigns, save_campaign, followups, context: read the workspace's numbers and write boards, campaigns, analyses and follow-ups.
 // They work on a machine whose person turned agent access on; the server says where when it is off.
 import readline from 'node:readline';
 import { config, call, sendAnswers } from '../lib/client.mjs';
@@ -87,6 +87,11 @@ followups: the changes the analysis asks for, up to 8 of { title, text, ql, days
       properties: { id: { type: 'string' }, name: { type: 'string' }, goal: { type: 'number' }, items: { type: 'array', items: { type: 'object', additionalProperties: true } },
         analysis: { type: ['array', 'null'], items: { type: 'object', additionalProperties: true } }, followups: { type: 'array', items: { type: 'object', additionalProperties: true } } },
     },
+  },
+  {
+    name: 'context',
+    description: 'ClaudeQL: what fills the context window before any work, per session: its measured tokens, each part, every MCP server and skill loaded against how often it was used, the CLAUDE.md and memory files, what carrying each costs, and what to cut first. Filters: project, person, days (7, 14, 30 or 90).',
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, person: { type: 'string' }, days: { type: 'number' } } },
   },
   {
     name: 'followups',
@@ -176,6 +181,23 @@ const slide = (s, i) => `${i + 1}. ${s.title}\n   ${s.text}${s.ql ? `\n   ${s.ql
 const amount = (v, unit) => (v == null ? 'no data' : unit === 'usd' ? `$${Number(v).toFixed(2)}` : `${v}${unit && unit !== 'count' ? ` ${unit}` : ''}`);
 const moved = (a, b) => (a > 0 && b != null ? ` (${b > a ? '+' : b < a ? '−' : ''}${Math.abs(Math.round(((b - a) / a) * 100))}%)` : '');
 /** Every follow-up as text an agent reads: what is open, what was done and what it changed. */
+const tk = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n ?? 0)));
+/** The context report as text an agent reads: the start, its parts, what to cut, then the servers, skills and files. */
+function contextText(d) {
+  if (!d.sessions) return `No session sent its context in the last ${d.days} days. It comes with plugin 0.14.0, on the next send of usage.`;
+  const lines = [
+    `Last ${d.days} days, ${d.sessions} sessions. Context at the start: ${tk(d.startAvg)} tokens (measured), read again at each of ${Math.round(d.requestsAvg)} requests per session. Carrying it cost ${usd(d.carried)}.`,
+    '\nParts, tokens per session (estimated):', ...d.parts.map((p) => `- ${p.label}: ${tk(p.tokens)} (${Math.round(p.share * 100)}%)`),
+    '\nWhat to cut, largest first:', ...(d.findings.length ? d.findings.map((f) => `- ${usd(f.cost)}  ${f.text}`) : ['- Nothing: everything loaded was used.']),
+    '\n| server | status | tokens/session | tools | sessions | calls | cost |', '| --- | --- | --- | --- | --- | --- | --- |',
+    ...d.servers.slice(0, 30).map((x) => `| ${x.name} | ${x.status} | ${tk(x.tokens)} | ${x.tools} | ${x.sessions} | ${x.calls} | ${usd(x.cost)} |`),
+  ];
+  const unused = d.skills.filter((x) => x.status === 'unused');
+  lines.push(`\nSkills: ${d.skills.length} listed, ${unused.length} never ran. Costliest to carry without running: ${unused.slice(0, 15).map((x) => `${x.name} (${tk(x.tokens)}, ${usd(x.cost)})`).join(', ') || 'none'}.`);
+  lines.push(`\nCLAUDE.md and memory: ${d.memory.slice(0, 10).map((m) => `${m.name} ${tk(m.tokens)} in ${m.sessions} sessions (${usd(m.cost)})`).join('; ') || 'none'}.`);
+  return lines.join('\n');
+}
+
 function followupsText(list) {
   if (!list.length) return 'No follow-ups yet.';
   const one = (f) => {
@@ -220,6 +242,12 @@ async function dataTool(name, args) {
       const r = await call(cfg, 'POST', args.id ? `/api/v1/boards/${encodeURIComponent(args.id)}` : '/api/v1/boards', body, 15000);
       return text(`Saved. ${r.url}${tracked(r)}`);
     }
+    if (name === 'context') {
+      const q = new URLSearchParams();
+      if ([7, 14, 30, 90].includes(args.days)) q.set('days', String(args.days));
+      for (const k of ['project', 'person']) if (typeof args[k] === 'string' && args[k].trim()) q.set(k, args[k].trim());
+      return text(contextText(await call(cfg, 'GET', `/api/v1/context?${q}`, null, 20000)));
+    }
     if (name === 'followups') return text(followupsText((await call(cfg, 'GET', '/api/v1/followups', null, 15000)).followups));
     if (name === 'campaigns' && args.id) return text(results(await call(cfg, 'GET', `/api/v1/campaigns/${encodeURIComponent(args.id)}${args.days ? `?days=${encodeURIComponent(args.days)}` : ''}`, null, 20000)));
     if (name === 'campaigns') {
@@ -233,7 +261,7 @@ async function dataTool(name, args) {
     return text(e.status ? e.message : `ClaudeQL could not be reached at ${cfg.url}.`, true);
   }
 }
-const DATA_TOOLS = ['query', 'runs', 'boards', 'save_board', 'campaigns', 'save_campaign', 'followups'];
+const DATA_TOOLS = ['query', 'runs', 'boards', 'save_board', 'campaigns', 'save_campaign', 'followups', 'context'];
 
 async function callTool(name, args = {}) {
   if (DATA_TOOLS.includes(name)) return dataTool(name, args);

@@ -24,6 +24,8 @@ Sources are Claude Code's own docs unless a row says "community", which means on
 | `cache_write` is high on days with few `sessions` but many `minutes` | The cache ran out during pauses: 5 minutes on an API key, 1 hour for the main conversation on a subscription | Compact before a break, or set the cache lifetime to 1 hour |
 | Two or more models on one project and day, with high `cache_write` | Each model has its own cache; a skill that sets a model counts as a switch | Pick the model at the start of a session; give other-model work to a sub-agent |
 | `input` per session is high from the first day of a project | A large `CLAUDE.md` or memory index loads into every session | Keep each `CLAUDE.md` under 200 lines; move procedures into skills |
+| The `context` tool shows the start of the context above 100k tokens, with many requests per session | Every request reads the whole start again: its cost grows with the requests, not the work | Cut the largest parts it lists first; each 10k tokens cut saves 10k times every request |
+| The `context` tool lists many skills that `never ran` | Each skill's name and description is in every session | Remove the skills nobody runs, or shorten their descriptions to one line |
 
 ## Models and effort
 
@@ -48,6 +50,7 @@ Skill text limits from the docs: a description of at most 1,024 characters that 
 | Signal | Likely cause | Fix to propose |
 | --- | --- | --- |
 | A server has few `uses` in the period | Its tool list still loads into context | Turn it off in `/mcp` for the projects that do not use it |
+| The `context` tool lists a server as `unused` or `rare` | Its tools, deferred names and instructions are read again at every request of every session | Turn it off where nobody calls it, or enable it only in the projects that do, in that project's `.claude/settings.json` |
 | A server has very many `uses` on one project | Large or repeated results | Filter or page results in the server; a result warns at 10,000 tokens and is cut at 25,000 by default |
 | Many servers are connected | Tool definitions take space before any work | Keep tool search on, so definitions load when needed |
 

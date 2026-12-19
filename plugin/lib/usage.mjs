@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { hourWrites, EDIT_TOOLS, COMMAND_TOOLS, mcpServer, BUILT_IN_COMMANDS, COMMAND_NAME, SCHEDULED, CONTINUED, neutralTool, takesOver, holdKind, light, personPrompt } from './core.mjs';
+import { hourWrites, EDIT_TOOLS, COMMAND_TOOLS, mcpServer, contextServer, BUILT_IN_COMMANDS, COMMAND_NAME, SCHEDULED, CONTINUED, neutralTool, takesOver, holdKind, light, personPrompt } from './core.mjs';
 
 const CHUNK = 4 * 1024 * 1024;
 /** Two lines of one session further apart than this are not counted as active time. */
@@ -128,11 +128,127 @@ const addUsage = (into, model, u) => {
   m.in += u.input_tokens ?? 0; m.out += u.output_tokens ?? 0; m.cr += u.cache_read_input_tokens ?? 0; m.cw += u.cache_creation_input_tokens ?? 0; m.w1 += hourWrites(u);
 };
 
+
+// ---------- what fills the context window ----------
+// Claude Code writes into a session's transcript what it puts before the conversation: the system prompt and every tool
+// it sends (api-request-shape), the skills it lists, each MCP server's instructions, the names of the tools it defers,
+// the agents it lists, and the CLAUDE.md files it loads. Only sizes and names come out of here, never their text.
+
+/** About how many tokens a text or a schema takes: a quarter of its characters. */
+export const tokenGuess = (v) => Math.round((typeof v === 'string' ? v : JSON.stringify(v ?? '')).length / 4);
+/** The parts of the context, in the order a page shows them. */
+export const CONTEXT_PARTS = ['system', 'tools', 'mcp_tools', 'deferred', 'mcp_instructions', 'skills', 'agents', 'memory'];
+const serverOfTool = (name) => (typeof name === 'string' && name.startsWith('mcp__') ? contextServer(name.split('__')[1]) : null);
+
+function newContext() {
+  return { parts: Object.fromEntries(CONTEXT_PARTS.map((k) => [k, 0])), servers: new Map(), skills: new Map(), memory: new Map(), seen: new Set(), shaped: false, requests: 0, start: 0, calls: new Map(), uses: new Map() };
+}
+const ctxServer = (c, name) => { let x = c.servers.get(name); if (!x) c.servers.set(name, x = { tokens: 0, tools: 0 }); return x; };
+/** Counts a thing once per session: a compaction or a resume lists it again. */
+const once = (c, key) => (c.seen.has(key) ? false : (c.seen.add(key), true));
+
+/** Reads one line that says what Claude Code put in the context. */
+function contextLine(c, o) {
+  if (o.type === 'api-request-shape') {
+    // The first request of the session: the system prompt and the tools sent whole. Deferred ones only have a name.
+    if (c.shaped || !o.shape) return;
+    c.shaped = true;
+    c.parts.system += tokenGuess((o.shape.system ?? []).map((x) => x?.text ?? '').join(''));
+    for (const t of Array.isArray(o.shape.tools) ? o.shape.tools : []) {
+      if (!t || t.defer_loading || !once(c, `t:${t.name}`)) continue;
+      const n = tokenGuess(t);
+      const server = serverOfTool(t.name);
+      if (server) { c.parts.mcp_tools += n; const x = ctxServer(c, server); x.tokens += n; x.tools++; } else c.parts.tools += n;
+    }
+    return;
+  }
+  const a = o.attachment;
+  if (!a || typeof a !== 'object') return;
+  if (a.type === 'deferred_tools_delta') {
+    const names = Array.isArray(a.addedNames) ? a.addedNames : [];
+    names.forEach((name, i) => {
+      if (typeof name !== 'string' || !once(c, `d:${name}`)) return;
+      const n = tokenGuess(`${a.addedLines?.[i] ?? name}\n`);
+      c.parts.deferred += n;
+      const server = serverOfTool(name);
+      if (server) { const x = ctxServer(c, server); x.tokens += n; x.tools++; }
+    });
+  } else if (a.type === 'mcp_instructions_delta') {
+    (Array.isArray(a.addedNames) ? a.addedNames : []).forEach((raw, i) => {
+      const server = contextServer(String(raw));
+      if (!server || !once(c, `i:${server}`)) return;
+      const n = tokenGuess(a.addedBlocks?.[i] ?? a.addedServerInstructions?.[i] ?? '');
+      c.parts.mcp_instructions += n;
+      ctxServer(c, server).tokens += n;
+    });
+  } else if (a.type === 'skill_listing' && typeof a.content === 'string') {
+    // One entry per skill, "- name: what it is for". A name can hold a colon ("ops:deploy"), so an entry is found by its name.
+    const lines = a.content.split(/\n(?=- )/);
+    const entry = (name) => lines.find((l) => l.startsWith(`- ${name}:`)) ?? `- ${name}`;
+    const names = Array.isArray(a.names) ? a.names : lines.map((l) => /^- (.+?):\s/.exec(l)?.[1]).filter(Boolean);
+    for (const raw of names) {
+      const name = String(raw).slice(0, 80);
+      if (!name || !once(c, `s:${name}`)) continue;
+      const n = tokenGuess(`${entry(name)}\n`);
+      c.parts.skills += n;
+      c.skills.set(name, (c.skills.get(name) ?? 0) + n);
+    }
+  } else if (a.type === 'agent_listing_delta') {
+    (Array.isArray(a.addedTypes) ? a.addedTypes : []).forEach((type, i) => { if (once(c, `a:${type}`)) c.parts.agents += tokenGuess(a.addedLines?.[i] ?? type); });
+  } else if (a.type === 'instructions') {
+    for (const f of Array.isArray(a.files) ? a.files : []) {
+      if (!f || !once(c, `m:${f.path}`)) continue;
+      const n = tokenGuess(f.content ?? '');
+      c.parts.memory += n;
+      // Its kind and file name, never the folder: "Project: CLAUDE.md", "AutoMem: MEMORY.md".
+      const label = `${String(f.type ?? 'File').slice(0, 20)}: ${path.basename(String(f.path ?? '')).slice(0, 60) || 'file'}`;
+      c.memory.set(label, (c.memory.get(label) ?? 0) + n);
+    }
+  }
+}
+
+/** A skill's name as it was listed: a call may leave out the plugin's prefix ("deploy" for "ops:deploy"). */
+function listedName(listed, name) {
+  if (listed.has(name)) return name;
+  for (const k of listed.keys()) if (k.endsWith(`:${name}`)) return k;
+  return name;
+}
+
+/**
+ * How many tokens one estimated token is: a quarter of the characters falls short of what the model counts. The measured
+ * first request of each session that sent its whole shape holds every part, so the median of measured over estimated,
+ * over those sessions, sets the scale. Between 1 and 3; 1 when no session can tell.
+ */
+export function contextScale(contexts) {
+  const ratios = contexts.filter((c) => c.shaped && c.start > 0).map((c) => c.start / Object.values(c.parts).reduce((a, n) => a + n, 0)).filter(Number.isFinite).sort((a, b) => a - b);
+  if (!ratios.length) return 1;
+  return Math.min(3, Math.max(1, ratios[Math.floor(ratios.length / 2)]));
+}
+
+/** Adds one session's context to its row: { sessions, requests, start, scale, parts, servers, skills, memory }, each with tokens and reads (tokens times requests). */
+function addContext(r, c, scale = 1) {
+  const x = r.context ??= { sessions: 0, requests: 0, start: 0, scale, parts: {}, servers: {}, skills: {}, memory: {} };
+  x.sessions++;
+  x.requests += c.requests;
+  x.start += c.start;
+  const add = (into, name, tokens, extra = {}) => {
+    const t = into[name] ??= { sessions: 0, tokens: 0, reads: 0 };
+    const n = Math.round(tokens * scale);
+    t.sessions++; t.tokens += n; t.reads += n * c.requests;
+    // A server's tools are a count, the same in every session: the most seen. Uses add up.
+    for (const [k, v] of Object.entries(extra)) t[k] = k === 'tools' ? Math.max(t[k] ?? 0, v) : (t[k] ?? 0) + v;
+  };
+  for (const k of CONTEXT_PARTS) if (c.parts[k]) add(x.parts, k, c.parts[k]);
+  for (const [name, s] of c.servers) add(x.servers, name, s.tokens, { tools: s.tools, calls: c.calls.get(name) ?? 0 });
+  for (const [name, n] of c.skills) add(x.skills, name, n, { uses: c.uses.get(name) ?? 0 });
+  for (const [name, n] of c.memory) add(x.memory, name, n);
+}
+
 /**
  * Reads the transcripts and returns { rows, runs }.
  *
  * rows: one per day and project since `sinceMs`:
- * { day, project, sessions, minutes, tool_calls, edits, commands, errors, models: { name: { in, out, cr, cw, w1 } } (w1: the part of cw written for an hour), skills: { name: uses }, mcps: { name: uses }, mcp_tools: { connector: [a few tool names] },
+ * { day, project, sessions, minutes, tool_calls, edits, commands, errors, context (see addContext), models: { name: { in, out, cr, cw, w1 } } (w1: the part of cw written for an hour), skills: { name: uses }, mcps: { name: uses }, mcp_tools: { connector: [a few tool names] },
  *   skill_models: { skill: { model: { in, out, cr, cw } } }, skill_seconds: { skill: seconds it ran },
  *   routines: { name: { runs, minutes, models } }, hours: { 'HH': { models, minutes, tool_calls, errors } } }
  *
@@ -155,7 +271,7 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
   const bump = (o, k, n = 1) => { o[k] = (o[k] ?? 0) + n; };
   const session = (id) => {
     let s = sessions.get(id);
-    if (!s) sessions.set(id, s = { id, runs: [], cur: null, step: null, sticky: false, pending: null, turn: null, skillsThisTurn: 0, callsThisTurn: 0, timeline: [], routine: null, ticks: new Map(), parts: new Map(), inScope: false });
+    if (!s) sessions.set(id, s = { id, runs: [], cur: null, step: null, sticky: false, pending: null, turn: null, skillsThisTurn: 0, callsThisTurn: 0, timeline: [], routine: null, ticks: new Map(), parts: new Map(), inScope: false, ctx: newContext(), first: null });
     return s;
   };
   const newRun = (s, skill, at, project) => {
@@ -212,10 +328,16 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
   // A session's own file first: where its sub-agents count depends on what it was doing at the time.
   const ordered = [...files].sort((a, b) => Number(a.includes(SUB)) - Number(b.includes(SUB)));
   for (const file of ordered) {
+    // A sub-agent has a context of its own: what fills a session's is read from the session's file.
+    const main = !file.includes(SUB);
     eachLine(file, (line) => {
+      let o = null;
+      if (main && (line.includes('"type":"attachment"') || line.includes('"type":"api-request-shape"'))) {
+        try { o = JSON.parse(line); } catch { return; }
+        if (o.type === 'attachment' || o.type === 'api-request-shape') { contextLine(session(o.sessionId ?? file).ctx, o); return; }
+      }
       if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) return;
-      let o;
-      try { o = JSON.parse(line); } catch { return; }
+      if (!o) { try { o = JSON.parse(line); } catch { return; } }
       // The line's own type decides: a tool call can hold "type":"user" in what it was given.
       const isUser = o.type === 'user';
       if (!isUser && o.type !== 'assistant') return;
@@ -236,6 +358,8 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
 
       const day = dayOf(at);
       const key = `${day}|${project}`;
+      // A session's context counts once, on the day and project it started in, when that day is one being sent.
+      if (!side && !s.first) s.first = scope ? key : '-';
       const hour = String(new Date(at).getHours()).padStart(2, '0');
       let r = null;
       let h = null;
@@ -268,6 +392,7 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
             for (const m of text.matchAll(COMMAND_NAME)) {
               if (BUILT_IN_COMMANDS.has(m[1])) continue;
               const name = m[1].slice(0, 80);
+              s.ctx.uses.set(name, (s.ctx.uses.get(name) ?? 0) + 1);
               if (r) bump(r.skills, name);
               called(s, name, at, project, true);
             }
@@ -296,6 +421,11 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
       const model = typeof o.message?.model === 'string' && !o.message.model.startsWith('<') ? o.message.model.slice(0, 60) : null;
       if (u && model && !(id && counted.has(id))) {
         if (id) counted.add(id);
+        if (!side) {
+          s.ctx.requests++;
+          // What the first request read: the context before any work.
+          if (!s.ctx.start) s.ctx.start = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+        }
         addUsage(run.models, model, u);
         if (side) run.sub_tokens += tokensOf(u); else if (s.turn) addUsage(s.turn.models, model, u);
         if (r) {
@@ -309,6 +439,9 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
       if (!Array.isArray(content)) return;
       for (const c of content) {
         if (c?.type !== 'tool_use' || typeof c.name !== 'string') continue;
+        const loaded = serverOfTool(c.name);
+        if (loaded) s.ctx.calls.set(loaded, (s.ctx.calls.get(loaded) ?? 0) + 1);
+        if (c.name === 'Skill' && typeof c.input?.skill === 'string') { const k = c.input.skill.slice(0, 80); s.ctx.uses.set(k, (s.ctx.uses.get(k) ?? 0) + 1); }
         // A skill call that opens a run is counted after the run exists.
         const opening = !side && c.name === 'Skill' && typeof c.input?.skill === 'string';
         if (opening) called(s, c.input.skill.slice(0, 80), at, project, false, c.id);
@@ -378,6 +511,18 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
     }
   }
   for (const r of rows.values()) for (const rr of Object.values(r.routines ?? {})) { rr.minutes = Math.round(rr.ms / 60000); delete rr.ms; }
+
+  // What filled each session's context, on the row of the day it started.
+  const scale = contextScale([...sessions.values()].map((s) => s.ctx));
+  for (const s of sessions.values()) {
+    const c = s.ctx;
+    const r = s.first && s.first !== '-' ? rows.get(s.first) : null;
+    if (!r || !c.seen.size) continue;
+    const uses = new Map();
+    for (const [name, n] of c.uses) { const k = listedName(c.skills, name); uses.set(k, (uses.get(k) ?? 0) + n); }
+    c.uses = uses;
+    addContext(r, c, scale);
+  }
 
   const runs = [];
   for (const s of sessions.values()) {

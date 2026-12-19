@@ -16,9 +16,10 @@ Three rules come first.
 1. **Start wide.** Run the total for the period the person asked about with the `query` tool, as in `SHOW cost, tokens, sessions LAST 7d`.
 2. **Split it.** Find where it comes from: `BY project`, `BY skill`, `BY model`, `BY person`, `BY day`, `BY routine` (scheduled tasks: `SHOW cost, runs, minutes BY routine`). Split tokens by kind with `SHOW input, output, cache_read, cache_write`. Run three or four lines, not ten.
 3. **Compare.** For "went up" or "went down", run the same line for the period before (`BY week`, or `LAST 14d` against `LAST 7d`) and give the difference.
-4. **Check the campaigns.** Call the `campaigns` tool. If a campaign watches the skill, server or project in the question, call `campaigns` with its id and use what it collected.
-5. **Match the signals.** Read `signals.md`, next to this file. It maps what the numbers show to a likely cause and a fix.
-6. **Answer.** Lead with the answer in one sentence, with its number. Then the two or three figures that support it. Then the fix, if a signal matched. Then what the data cannot tell, and the offer below.
+4. **Check what loads before any work.** When the question is about cost, cache reads, long sessions, MCP servers, skills or CLAUDE.md, call the `context` tool. It gives the tokens every session starts with (measured), each part, every server and skill loaded against how often it was used, and what carrying each costs. Its "What to cut" list is already sorted by dollars.
+5. **Check the campaigns.** Call the `campaigns` tool. If a campaign watches the skill, server or project in the question, call `campaigns` with its id and use what it collected.
+6. **Match the signals.** Read `signals.md`, next to this file. It maps what the numbers show to a likely cause and a fix.
+7. **Answer.** Lead with the answer in one sentence, with its number. Then the two or three figures that support it. Then the fix, if a signal matched. Then what the data cannot tell, and the offer below.
 
 If a tool says agent access is off, give the person the link from the message and stop.
 
@@ -52,7 +53,7 @@ Compare the expensive runs with the cheap ones and say what differs: the steps (
 
 ## When the data cannot tell
 
-ClaudeQL holds counts and names only: no prompts, code, file paths or commands. It cannot say what a task was about, what filled the context, or why a use was large.
+ClaudeQL holds counts and names only: no prompts, code, file paths or commands. It cannot say what a task was about or why a use was large. What fills the context before any work it does know: the `context` tool.
 
 Say it in these words, or close to them: **"For now the data cannot tell us this."** Then:
 
