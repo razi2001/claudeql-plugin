@@ -3,7 +3,7 @@
 // A task sent again is only recorded. Its questions are not asked: the turn they were about is over.
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, call, readJsonFile, writeJsonFile } from './client.mjs';
+import { HOME, call, readJsonFile, writeJsonFile, TOO_LARGE } from './client.mjs';
 
 const DIR = path.join(HOME, 'tasks');
 /** A record younger than this may still be on its way, from a hook that is running. */
@@ -77,10 +77,13 @@ export async function replayTasks(cfg, to, left, { each = 1500, now = Date.now()
     } catch (e) {
       onError(e);
       if (e.network) { give(); break; } // the server is away: the rest waits too
-      if ([400, 401, 403].includes(e.status)) { dropTask(mine); continue; } // sending it again will not help
+      if ([400, 401, 403].includes(e.status)) { dropTask(mine); continue; } // ClaudeQL refused it: sending it again will not help
       give();
-      // A 4xx such as 404, 413 or 431 is about this task: the next ones go on. Several 5xx in a row: the server is in trouble.
-      if (typeof e.status === 'number' && e.status < 500) { failed(file, t); continue; }
+      // Too large, or not understood: that is about this task, and the next ones go on.
+      if (TOO_LARGE.includes(e.status)) { failed(file, t); continue; }
+      // Any other 4xx, such as 404 or 429, is about the server or what stands before it: every task waits.
+      if (typeof e.status === 'number' && e.status < 500) break;
+      // Several 5xx in a row: the server is in trouble.
       down.push({ file, t });
       if (down.length >= 2) break;
     }

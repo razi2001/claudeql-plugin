@@ -11,12 +11,15 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { config, cloudCopyOnMachine, call, targetOf, sendAnswers, replayAnswers, readJsonFile, writeJsonFile, STATE_DIR, HOME,
-  backingOff, noteFailure, mayNotice, setupProblem } from '../lib/client.mjs';
-import { readTranscript, lastStop, lastPrompt, activeMs, matchRules, stopReason, parseAnswers, holdKind, light } from '../lib/core.mjs';
+  backingOff, noteFailure, mayNotice, setupProblem, awaySince, within } from '../lib/client.mjs';
+import { readTranscript, lastStop, lastPrompt, firstFolder, activeMs, matchRules, stopReason, parseAnswers, holdKind, light, oneLine } from '../lib/core.mjs';
 import { openTicket, readTicket, closeTicket, cleanTickets } from '../lib/tickets.mjs';
 import { keepTask, dropTask, replayTasks } from '../lib/outbox.mjs';
 import { projectNames } from '../lib/project.mjs';
-import { routineByPrompt, readCloudSetupAt } from '../lib/routines.mjs';
+import { proxyEnv, useProxy } from '../lib/proxy.mjs';
+import { routineByPrompt, readCloudSetup } from '../lib/routines.mjs';
+
+useProxy();
 
 // hooks.json gives the hook 10 seconds. Everything is done, and its answer written, this long after it started.
 const DEADLINE = Date.now() + 8500;
@@ -26,7 +29,9 @@ const CLOUD = Boolean(process.env.CLAUDEQL_ROUTINE) || process.env.CLAUDE_CODE_R
 /** A run of claude -p or of the Agent SDK: a script reads its last reply, so its stop is never held. Cloud routines still are. */
 const HEADLESS = /^sdk-/.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? '') && !CLOUD;
 /** This plugin's name: claudeql, or claudeql-cloud for the cloud copy. Its skills are named after it. */
-const PLUGIN = readJsonFile(fileURLToPath(new URL('../.claude-plugin/plugin.json', import.meta.url)), {})?.name ?? 'claudeql';
+const MANIFEST = readJsonFile(fileURLToPath(new URL('../.claude-plugin/plugin.json', import.meta.url)), {}) ?? {};
+const PLUGIN = MANIFEST.name ?? 'claudeql';
+const VERSION = MANIFEST.version ?? '0.0.0';
 
 async function readStdin() {
   let s = '';
@@ -44,28 +49,41 @@ const modelList = (models) => Object.entries(models).slice(0, 12).map(([name, m]
  */
 const RULES = path.join(HOME, 'rules.json');
 const RULES_MS = 10 * 60000;
-/** The file and command rules of a project, kept for ten minutes per server and project: a stop does not wait for them each time. */
+/**
+ * The file and command rules of a project, kept for ten minutes per server and project: a stop does not wait for them each time.
+ * v: the server's version of this person's rules. Each reply about a task names the one of now: see freshRules.
+ */
 async function rulesOf(cfg, to, project) {
   const key = `${to}|${project ?? ''}`;
   const cache = readJsonFile(RULES, {}) ?? {};
   const hit = cache[key];
-  if (hit && Date.now() - hit.at < RULES_MS && Array.isArray(hit.rules)) return hit.rules;
+  if (hit && within(hit.at, RULES_MS) && Array.isArray(hit.rules)) return hit.rules;
   if (left() < 4300) return hit?.rules ?? [];
   try {
-    const { rules = [] } = (await call(cfg, 'GET', `/api/v1/rules?${new URLSearchParams({ project: project ?? '' })}`, null, Math.min(2500, left() - 4000))) ?? {};
-    const fresh = Object.fromEntries(Object.entries(readJsonFile(RULES, {}) ?? {}).filter(([, v]) => Date.now() - (v?.at ?? 0) < RULES_MS));
-    try { writeJsonFile(RULES, { ...fresh, [key]: { at: Date.now(), rules } }); } catch {}
+    const { rules = [], v = null } = (await call(cfg, 'GET', `/api/v1/rules?${new URLSearchParams({ project: project ?? '' })}`, null, Math.min(2500, left() - 4000))) ?? {};
+    const fresh = Object.fromEntries(Object.entries(readJsonFile(RULES, {}) ?? {}).filter(([, x]) => within(x?.at, RULES_MS)));
+    try { writeJsonFile(RULES, { ...fresh, [key]: { at: Date.now(), rules, ...(v ? { v } : {}) } }); } catch {}
     return rules;
   } catch (e) { noteFailure(to, e); return hit?.rules ?? []; }
+}
+/** Drops the kept rules when the server has others: a campaign turned on or off acts at the next task. An older server names none. */
+function freshRules(to, v) {
+  if (!v) return;
+  const cache = readJsonFile(RULES, {}) ?? {};
+  const good = Object.entries(cache).filter(([key, x]) => !key.startsWith(`${to}|`) || x?.v === v);
+  if (good.length < Object.keys(cache).length) { try { writeJsonFile(RULES, Object.fromEntries(good)); } catch {} }
+}
+/** A new session asks for the rules at its first task: somebody who just turned a campaign on tries it in one. The old ones stay for a server that is away. */
+function oldRules(to) {
+  const cache = readJsonFile(RULES, null);
+  if (!cache) return;
+  try { writeJsonFile(RULES, Object.fromEntries(Object.entries(cache).map(([key, x]) => [key, key.startsWith(`${to}|`) ? { ...x, at: 0 } : x]))); } catch {}
 }
 
 async function sendTask(cfg, project, read, session, asked, task, ask) {
   const to = targetOf(cfg);
   const away = backingOff(to);
-  let matched = [];
-  if ((read.files.length || read.commandLines.length) && !away) matched = matchRules(await rulesOf(cfg, to, project), read);
-  session.matched = [...new Set([...session.matched, ...matched])].slice(-200);
-  const q = new URLSearchParams({
+  const query = (matched) => new URLSearchParams({
     // A turn inside a skill's run counts for that skill, whether or not the turn called it.
     project: project ?? '', edits: String(read.edits), commands: String(read.commands), skills: [...new Set([...read.skills, ...(session.job ? [session.job] : [])])].join(','), mcps: read.mcps.join(','),
     errors: String(read.errors), retries: String(read.retries), interrupts: String(read.interrupts),
@@ -77,17 +95,29 @@ async function sendTask(cfg, project, read, session, asked, task, ask) {
     // One record per task: its id, and its tokens per model so the server can price it. Counts only.
     task, tool_calls: String(read.toolCalls), models: modelList(read.models),
   }).toString();
-  // Written down first: a hook that is stopped while it waits for the server has lost nothing.
-  const kept = keepTask(to, task, q);
+  // Written down first, before the rules are asked for: a hook that is stopped while it waits for the server has lost nothing.
+  let q = query([]);
+  let kept = keepTask(to, task, q);
   // A server that did not answer a moment ago is left alone: the record waits for a later hook.
   if (away) return null;
+  if (read.files.length || read.commandLines.length) {
+    const matched = matchRules(await rulesOf(cfg, to, project), read);
+    if (matched.length) {
+      session.matched = [...new Set([...session.matched, ...matched])].slice(-200);
+      q = query(matched);
+      kept = keepTask(to, task, q) ?? kept;
+    }
+  }
+  // The server did not answer for the rules: the agent does not wait for it a second time.
+  if (backingOff(to)) return null;
   try {
     const data = await call(cfg, 'GET', `/api/v1/questions?${q}${ask ? '' : '&ask=0'}`, null, Math.min(3000, left() - 800));
     dropTask(kept);
+    freshRules(to, data.rules_v);
     return data;
   } catch (e) {
     noteFailure(to, e);
-    if ([400, 401, 403].includes(e.status)) dropTask(kept); // sending it again will not help
+    if ([400, 401, 403].includes(e.status)) dropTask(kept); // ClaudeQL refused it: sending it again will not help
     return null;
   }
 }
@@ -170,34 +200,60 @@ async function lockSession(file) {
   const lock = file.replace(/\.json$/, '.lock');
   fs.mkdirSync(path.dirname(lock), { recursive: true });
   const until = Date.now() + 2000;
-  for (;;) {
-    try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); return () => { try { fs.rmSync(lock, { force: true }); } catch {} }; } catch {}
+  for (let refused = 0; ;) {
+    try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); return () => { try { fs.rmSync(lock, { force: true }); } catch {} }; } catch (e) {
+      // A folder that cannot be written, such as one made by sudo, is not waited for. On Windows EPERM can be short: a few tries.
+      if (['EACCES', 'EPERM', 'EROFS'].includes(e.code) && (process.platform !== 'win32' || ++refused > 3)) return null;
+    }
     // A lock left by a hook that was stopped is taken away: no hook lives longer than ten seconds.
-    try { if (Date.now() - fs.statSync(lock).mtimeMs > 15000) { fs.rmSync(lock, { force: true }); continue; } } catch { continue; }
+    try { if (Date.now() - fs.statSync(lock).mtimeMs > 15000) fs.rmSync(lock, { force: true }); } catch {}
     if (Date.now() >= until) return null;
     await new Promise((r) => setTimeout(r, 100));
   }
 }
 
+const stateFile = (sid) => path.join(STATE_DIR, `${String(sid).replace(/[^\w-]/g, '')}.json`);
+/** A session's state, or null when there is none that can be read: a power cut can leave an empty or a cut file. */
+const readState = (file) => { const s = readJsonFile(file, null); return Number.isFinite(s?.offset) ? s : null; };
+function projectAt(folder) {
+  const names = projectNames();
+  const project = names.projectOf(folder);
+  names.save();
+  return project;
+}
+
+/**
+ * A session that starts now is this plugin's from its first line. Without a state, its first stop would be taken for one of
+ * a session from before the install, and a first turn that was interrupted would be lost.
+ */
+function startState(input) {
+  if (!input.session_id || !['startup', 'clear'].includes(input.source)) return;
+  const file = stateFile(input.session_id);
+  if (!readState(file)) writeJsonFile(file, { offset: 0, tasks: 0, project: projectAt(input.cwd) });
+}
+
 async function stop(input, cfg) {
   if (!input.session_id || !input.transcript_path) return null;
-  const sid = input.session_id;
-  const file = path.join(STATE_DIR, `${sid.replace(/[^\w-]/g, '')}.json`);
+  const file = stateFile(input.session_id);
+  // At the end of a session, only work that waited for a sub-agent is left to record.
+  if (input.hook_event_name === 'SessionEnd' && !readState(file)?.waiting) return null;
   const release = await lockSession(file);
   if (!release) return null;
   try { return await stopLocked(input, cfg, file); } finally { release(); }
 }
 
+/** Sub-agents that work in the background while the agent stops: the task is not over. Claude Code says which are running. */
+const stillWorking = (input) => input.hook_event_name === 'Stop' && Array.isArray(input.background_tasks)
+  && input.background_tasks.some((t) => t?.type === 'subagent' && t.status === 'running');
+
 async function stopLocked(input, cfg, file) {
   const sid = input.session_id;
   const to = targetOf(cfg);
-  const had = fs.existsSync(file);
-  const state = readJsonFile(file, null) ?? { offset: 0, tasks: 0 };
-  if (!state.project) {
-    const names = projectNames();
-    state.project = names.projectOf(input.cwd);
-    names.save();
-  }
+  const saved = readState(file);
+  const had = Boolean(saved);
+  const state = saved ?? { offset: 0, tasks: 0 };
+  // The project is that of the folder the session began in: the agent may stop in another one.
+  if (!state.project) state.project = projectAt(firstFolder(input.transcript_path, sid) ?? input.cwd);
   state.session ??= newSession();
   state.asked ??= [];
   // A sub-agent file with no place saved is new, and read whole. But for a session that was going on before its state
@@ -226,6 +282,14 @@ async function stopLocked(input, cfg, file) {
     // The state of a version that did not read sub-agents: what they did before its last stop is not this turn's.
     try { since = state.at ?? fs.statSync(file).mtimeMs; } catch {}
   }
+  if (stillWorking(input) && !state.pending) {
+    // Nothing is recorded or asked yet, and the place stays: the stop after the sub-agent reads the whole work as one task.
+    state.waiting = true;
+    if (since) state.at = since;
+    writeJsonFile(file, state);
+    return null;
+  }
+  delete state.waiting;
   // Lines of another session, copied in when this one was resumed or forked, are that session's.
   const read = readTranscript(input.transcript_path, state.offset, state.turn, { session: sid });
   state.offset = read.offset;
@@ -236,7 +300,7 @@ async function stopLocked(input, cfg, file) {
   read.minutes = Math.round(read.activeMs / 60000);
   state.at = Date.now();
 
-  let ask = !input.stop_hook_active && Boolean(read.work) && !HEADLESS;
+  let ask = !input.stop_hook_active && Boolean(read.work) && !HEADLESS && input.hook_event_name === 'Stop';
   if (state.pending) {
     // The turn right after ours: the agent answered. Never ask again from here.
     const { ticket } = state.pending;
@@ -246,7 +310,7 @@ async function stopLocked(input, cfg, file) {
     closeTicket(ticket);
     const away = backingOff(to);
     // If the tool was not used, the reply may hold an answer block. They are written down before they are sent.
-    if (input.stop_hook_active && t && !t.answered) {
+    if (input.stop_hook_active && t && !t.answered && !t.saved) {
       const answers = parseAnswers(input.last_assistant_message ?? read.lastText, t.questions.map((q) => q.id), t.questions.map((q) => q.kind));
       if (answers?.length) {
         const r = await sendAnswers(cfg, { task_id: t.taskId, project: t.project, agent: 'claude-code', at: new Date().toISOString(), answers }, { deadline: away ? 0 : DEADLINE - 3000 });
@@ -284,14 +348,23 @@ async function stopLocked(input, cfg, file) {
   const ticket = openTicket({ taskId, project: state.project, ...asked });
   state.pending = { ticket };
   writeJsonFile(file, state);
-  return { decision: 'block', reason: stopReason(ticket, cfg.server, asked) };
+  const reason = stopReason(ticket, cfg.server, asked);
+  // Both make the agent go on. A blocked stop also shows the person an error, so newer versions are only given the text.
+  return quietStop(read.version) ? { hookSpecificOutput: { hookEventName: 'Stop', additionalContext: reason } } : { decision: 'block', reason };
+}
+/** From 2.1.358 on, Claude Code goes on after a stop hook that adds context. version: as the transcript names it. */
+function quietStop(version) {
+  const v = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '')?.slice(1).map(Number);
+  if (!v) return false;
+  const d = [2, 1, 358].map((n, i) => v[i] - n).find((n) => n !== 0) ?? 0;
+  return d >= 0;
 }
 
 const USAGE = fileURLToPath(new URL('./usage.mjs', import.meta.url));
-/** Usage per day goes out in the background: the script itself sends at most every ten minutes. */
-function sendUsage() {
+/** Usage per day goes out in the background: the script itself sends at most every ten minutes, and what is left at the session's end. */
+function sendUsage(end = false) {
   if (CLOUD) return;
-  try { spawn(process.execPath, [USAGE], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch {}
+  try { spawn(process.execPath, [USAGE], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, ...(end ? { CLAUDEQL_USAGE_FORCE: 'end' } : {}) } }).unref(); } catch {}
 }
 /** In a cloud run the hook waits for it, with the time it has left once its own calls are done. The script sends at most every two minutes, and always at the session's end. */
 function sendUsageNow(force = false) {
@@ -304,27 +377,47 @@ function sendUsageNow(force = false) {
 }
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-/** Campaigns that reached their goal since the last session. The server names each one once, and only to a machine with agent access. */
+/**
+ * Campaigns that reached their goal since the last session. The server names each one until the hook says it was shown, and only
+ * to a machine with agent access. One that is slow to say so is not away: the questions go on.
+ */
 async function readyNote(cfg, notices) {
   try {
-    const { ready } = await call(cfg, 'POST', '/api/v1/ready', {}, 1500);
+    const { ready } = await call(cfg, 'POST', '/api/v1/ready', { peek: true }, 1500);
     if (!ready?.length) return null;
-    const names = ready.map((c) => `"${c.name}" (${plural(c.collected, 'task')}, id ${c.id})`).join(', ');
+    const list = ready.map((c) => ({ ...c, name: oneLine(c.name).replace(/"/g, "'") }));
+    const names = list.map((c) => `"${c.name}" (${plural(c.collected, 'task')}, id ${c.id})`).join(', ');
     return {
-      systemMessage: `ClaudeQL: ${ready.length === 1 ? 'a campaign has' : 'campaigns have'} enough data: ${ready.map((c) => c.name).join(', ')}. Ask /${PLUGIN}:why about ${ready.length === 1 ? 'it' : 'them'}.`,
+      told: list.map((c) => c.id),
+      systemMessage: `ClaudeQL: ${list.length === 1 ? 'a campaign has' : 'campaigns have'} enough data: ${list.map((c) => c.name).join(', ')}. Ask /${PLUGIN}:why about ${list.length === 1 ? 'it' : 'them'}.`,
       hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `ClaudeQL: these campaigns reached their goal and have not been read yet: ${names}. If the person asks about their Claude Code usage or about one of them, read its results with the claudeql campaigns tool (pass the id). Do not bring it up in the middle of unrelated work.` },
     };
   } catch (e) {
-    noteFailure(targetOf(cfg), e);
     if (e.status === 401) notices.push(['refused', 'ClaudeQL: the token was refused. Make a new one in Settings > Machines and set it as CLAUDEQL_TOKEN.']);
+    else if (e.redirect) notices.push(['redirect', `ClaudeQL: CLAUDEQL_URL redirects to ${e.redirect}. Set it to that address.`, { version: e.redirect }]);
     // A URL with a wrong path gets a 404 for a route every ClaudeQL server has.
     else if (e.status === 'bad-reply' || e.status === 404) notices.push(['bad-reply', `ClaudeQL: ${cfg.url} does not answer as ClaudeQL does. Check CLAUDEQL_URL.`]);
     return null;
   }
 }
 
-/** When 0.18.3 was released: a cloud copy saved before it never updates, and prints a setup line on machines. */
-const CLOUD_COPY_FIXED = Date.parse('2026-12-20T13:35:05Z');
+/** The first version whose cloud copy is good enough. A copy never updates by itself: an older one is told once. */
+const CLOUD_COPY_GOOD = '0.20.0';
+const older = (a, b) => { const [x, y] = [a, b].map((v) => String(v).split('.').map((n) => Number.parseInt(n, 10) || 0)); const i = [0, 1, 2].find((k) => (x[k] ?? 0) !== (y[k] ?? 0)); return i != null && (x[i] ?? 0) < (y[i] ?? 0); };
+/** The notice for a cloud copy that is too old, or null. A copy made again now has this plugin's version, never a newer one. */
+function cloudCopyNotice() {
+  const { at, version } = readCloudSetup(HOME);
+  const good = older(VERSION, CLOUD_COPY_GOOD) ? VERSION : CLOUD_COPY_GOOD;
+  if (!at || !older(version ?? '0.0.0', good)) return null;
+  return ['cloud-copy', 'ClaudeQL: your cloud copy is out of date. Ask Claude to run the cloud setup again.', { version: `${version ?? 'unknown'} < ${good}` }];
+}
+/** A server not reached for a day or more is said once, until it answers again. */
+function awayNotice(cfg, to) {
+  const since = awaySince(to);
+  if (!since) return null;
+  const day = new Date(since).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return ['away', `ClaudeQL: ${new URL(cfg.url).host} has not been reachable since ${day}. Your tasks wait here. Check the network${proxyEnv() ? ' or HTTPS_PROXY' : ''}, or CLAUDEQL_URL.`, { version: since }];
+}
 
 /** Setup notices show at the start of a session only, at most once a day: never at resume, compact or clear. */
 function noticeOut(out, notices, input) {
@@ -346,6 +439,8 @@ async function sessionStart(cfg, input) {
   }
   cleanTickets();
   sendUsage();
+  try { startState(input); } catch {}
+  if (['startup', 'clear'].includes(input.source)) oldRules(targetOf(cfg));
   try {
     const cutoff = Date.now() - 14 * 86400000;
     for (const f of fs.readdirSync(STATE_DIR)) {
@@ -353,12 +448,11 @@ async function sessionStart(cfg, input) {
       if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { force: true });
     }
   } catch {}
-  if (!CLOUD) {
-    const setupAt = readCloudSetupAt(HOME);
-    if (setupAt && Date.parse(setupAt) < CLOUD_COPY_FIXED) notices.push(['cloud-copy', 'ClaudeQL: your cloud copy is out of date. Ask Claude to run the cloud setup again.', { version: setupAt }]);
-  }
+  const old = CLOUD ? null : cloudCopyNotice();
+  if (old) notices.push(old);
   const to = targetOf(cfg);
-  if (backingOff(to)) return noticeOut(null, notices, input);
+  const away = () => { const n = awayNotice(cfg, to); if (n) notices.push(n); };
+  if (backingOff(to)) { away(); return noticeOut(null, notices, input); }
   // A scheduled routine or a script has nobody to read the note: asking would use up the one time this person is told.
   const note = HEADLESS || ROUTINE ? null : await readyNote(cfg, notices);
   // Tasks and answers an earlier hook could not send.
@@ -366,6 +460,7 @@ async function sessionStart(cfg, input) {
     await replayAnswers(cfg, to, () => left() - (CLOUD ? 5000 : 3000)).catch(() => {});
     await replayTasks(cfg, to, () => left() - (CLOUD ? 4000 : 1500), { onError: (e) => noteFailure(to, e) }).catch(() => {});
   }
+  away();
   return noticeOut(note, notices, input);
 }
 
@@ -383,10 +478,19 @@ try {
       await replayTasks(cfg, to, () => left() - 5500, { onError: (e) => noteFailure(to, e) }).catch(() => {});
     }
     out = await stop(input, cfg);
+  } else if (input.hook_event_name === 'SessionEnd' && cfg) {
+    // First what must not wait: Claude Code gives the end of a session little time.
+    sendUsage(true);
+    await stop(input, cfg);
   }
   // The end of a cloud session: what is left of its usage goes now, as its machine goes away.
   if (cfg) sendUsageNow(input.hook_event_name === 'SessionEnd');
-  if (out) process.stdout.write(JSON.stringify(out));
+  if (out) {
+    const { told, ...said } = out;
+    await new Promise((r) => process.stdout.write(JSON.stringify(said), r));
+    // Only now were the campaigns told: a hook that ran out of time tells them at the next start.
+    if (told && left() > 300) await call(cfg, 'POST', '/api/v1/ready', { told }, Math.min(1500, left())).catch(() => {});
+  }
 } catch (e) {
   if (process.env.CLAUDEQL_DEBUG) console.error(e);
 }

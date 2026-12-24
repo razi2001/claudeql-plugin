@@ -4,14 +4,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { hourWrites, EDIT_TOOLS, COMMAND_TOOLS, mcpServer, contextServer, BUILT_IN_COMMANDS, COMMAND_NAME, SCHEDULED, CONTINUED, neutralTool, takesOver, holdKind, light, personPrompt, ownSkill } from './core.mjs';
+import { hourWrites, EDIT_TOOLS, COMMAND_TOOLS, mcpServer, contextServer, typedSkills, stopCounter, refusedResult, ownTool, SCHEDULED, CONTINUED, neutralTool, takesOver, holdKind, light, personPrompt, ownSkill } from './core.mjs';
 import { sideFolder } from './project.mjs';
 
 const CHUNK = 4 * 1024 * 1024;
 /** Two lines of one session further apart than this are not counted as active time. */
 const IDLE_MS = 5 * 60000;
-const REFUSED = "doesn't want to proceed";
-const INTERRUPTED = '[Request interrupted by user';
 
 export const transcriptsRoot = () => process.env.CLAUDEQL_TRANSCRIPTS
   ?? path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude'), 'projects');
@@ -96,6 +94,8 @@ export function listTranscripts(root, sinceMs) {
 }
 
 function eachLine(file, fn) {
+  // A line of a shape nobody expected costs itself only, not the file.
+  const one = (l) => { try { fn(l); } catch {} };
   let fd;
   try { fd = fs.openSync(file, 'r'); } catch { return; }
   try {
@@ -109,9 +109,9 @@ function eachLine(file, fn) {
       pos += n;
       const lines = (rest + buf.subarray(0, n).toString('utf8')).split('\n');
       rest = lines.pop();
-      for (const l of lines) fn(l);
+      for (const l of lines) one(l);
     }
-    if (rest) fn(rest);
+    if (rest) one(rest);
   } finally { fs.closeSync(fd); }
 }
 
@@ -295,7 +295,7 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
   const bump = (o, k, n = 1) => { o[k] = (o[k] ?? 0) + n; };
   const session = (id) => {
     let s = sessions.get(id);
-    if (!s) sessions.set(id, s = { id, runs: [], cur: null, step: null, sticky: false, pending: null, turn: null, skillsThisTurn: 0, callsThisTurn: 0, timeline: [], routine: null, ticks: new Map(), parts: new Map(), inScope: false, ctx: newContext(), first: null, startAt: Infinity, tools: new Set(), project: null });
+    if (!s) sessions.set(id, s = { id, runs: [], cur: null, step: null, sticky: false, pending: null, turn: null, skillsThisTurn: 0, callsThisTurn: 0, timeline: [], routine: null, ticks: new Map(), parts: new Map(), inScope: false, ctx: newContext(), first: null, startAt: Infinity, tools: new Set(), own: new Set(), stops: new Map(), project: null });
     return s;
   };
   const newRun = (s, skill, at, project) => {
@@ -350,8 +350,13 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
   const part = (s, key) => { let p = s.parts.get(key); if (!p) s.parts.set(key, p = { key, ms: 0, models: {} }); return p; };
 
   // A session's own file first: where its sub-agents count depends on what it was doing at the time.
-  const ordered = [...files].sort((a, b) => Number(a.includes(SUB)) - Number(b.includes(SUB)));
+  // Then the oldest first: a fork's file starts with copies of the lines of the session it came from, and that one is
+  // read before it, whatever their ids. So each copied line counts with the session that wrote it.
+  const age = new Map(files.map((f) => { try { const s = fs.statSync(f); return [f, s.birthtimeMs || s.mtimeMs]; } catch { return [f, 0]; } }));
+  const ordered = [...files].sort((a, b) => Number(a.includes(SUB)) - Number(b.includes(SUB)) || age.get(a) - age.get(b));
   for (const file of ordered) {
+    // A line that names no session is of the one the file is named after: never the file's path.
+    const sid = path.basename(file, '.jsonl');
     // A sub-agent has a context of its own: what fills a session's is read from the session's file.
     const main = !file.includes(SUB);
     // A forked session's file starts with copies of the earlier session's lines, which keep their times. A line written
@@ -362,7 +367,7 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
       let o = null;
       if (main && (line.includes('"type":"attachment"') || line.includes('"type":"api-request-shape"'))) {
         try { o = JSON.parse(line); } catch { return; }
-        if (o.type === 'attachment' || o.type === 'api-request-shape') { contextLine(session(o.sessionId ?? file).ctx, o); return; }
+        if (o.type === 'attachment' || o.type === 'api-request-shape') { contextLine(session(o.sessionId ?? sid).ctx, o); return; }
       }
       if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) return;
       if (!o) { try { o = JSON.parse(line); } catch { return; } }
@@ -373,15 +378,17 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
       if (!at) return;
       if (o.uuid) { if (lines.has(o.uuid)) return; lines.add(o.uuid); }
       const scope = at >= sinceMs;
-      const s = session(o.sessionId ?? file);
+      const s = session(o.sessionId ?? sid);
       // A copy from before the days being sent: the session it came from sent it, and its run, then. It still says
       // when this session began, for its context.
       if (born && at < born - 60000 && !scope) { if (!(o.isSidechain || o.agentId)) s.first ??= '-'; return; }
-      // The app's side notes run in a folder of their own: they are the session's project, not one of theirs.
-      const side0 = sideFolder(o.cwd);
-      if (!side0 && !projects.has(o.cwd)) projects.set(o.cwd, projectOf(o.cwd) || 'unknown');
-      const project = side0 ? s.project ?? 'unknown' : projects.get(o.cwd);
-      if (!side0 && o.cwd) s.project ??= project;
+      // The project is that of the session's first folder: an agent that goes into a subfolder, or into another one, still
+      // works for it. The app's side notes run in a folder of their own, which is no project.
+      if (!s.project && typeof o.cwd === 'string' && o.cwd && !sideFolder(o.cwd)) {
+        if (!projects.has(o.cwd)) projects.set(o.cwd, projectOf(o.cwd) || 'unknown');
+        s.project = projects.get(o.cwd);
+      }
+      const project = s.project ?? 'unknown';
       const side = Boolean(o.isSidechain || o.agentId);
       if (!side && !s.cur) { newRun(s, null, at, project); mark(s, at); }
       const ctx = side ? where(s, at, project) : { run: s.cur, step: s.step };
@@ -408,11 +415,15 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
       if (!s.ticks.has(tick)) s.ticks.set(tick, scope ? { key, hour } : null);
 
       const content = o.message?.content;
+      const who = side ? o.agentId ?? 'side' : '';
+      let stops = s.stops.get(who);
+      if (!stops) s.stops.set(who, stops = stopCounter());
       if (isUser) {
         const text = textOf(content);
         if (!side) {
           if (o.isCompactSummary || text.trimStart().startsWith(CONTINUED)) run.compactions++;
           if (personPrompt(o, content, text)) {
+            stops.goesOn();
             // A new prompt from the person ends the step of the turn before. The run goes on, unless a light skill held it.
             if (light(s.cur.skill)) { s.step = null; s.sticky = false; run = newRun(s, null, at, project); mark(s, at); }
             run.turns++;
@@ -422,28 +433,24 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
             if (s.step && !s.sticky) { s.step = null; mark(s, at); }
           }
           if (!s.routine) { const m = SCHEDULED.exec(text); if (m) s.routine = m[1].trim().slice(0, 80); }
-          if (/^\s*<command-(?:name|message)>/.test(text)) {
-            for (const m of text.matchAll(COMMAND_NAME)) {
-              if (BUILT_IN_COMMANDS.has(m[1])) continue;
-              const name = listedName(s.ctx.skills, m[1].slice(0, 80));
-              s.ctx.uses.set(name, (s.ctx.uses.get(name) ?? 0) + 1);
-              if (ownSkill(name)) continue; // asking ClaudeQL is not the team's work
-              if (r) bump(r.skills, name);
-              called(s, name, at, project, true);
-            }
+          for (const typed of typedSkills(text)) {
+            const name = listedName(s.ctx.skills, typed.slice(0, 80));
+            s.ctx.uses.set(name, (s.ctx.uses.get(name) ?? 0) + 1);
+            if (ownSkill(name)) continue; // asking ClaudeQL is not the team's work
+            if (r) bump(r.skills, name);
+            called(s, name, at, project, true);
           }
         }
         const t = side ? null : s.turn;
-        if (text.includes(INTERRUPTED)) { run.interrupts++; if (t) t.interrupts++; }
-        if (Array.isArray(content)) {
-          for (const c of content) {
-            if (c?.type !== 'tool_result') continue;
+        const results = Array.isArray(content) ? content.filter((c) => c?.type === 'tool_result') : [];
+        if (stops.line(text, results)) { run.interrupts++; if (t) t.interrupts++; }
+        if (results.length) {
+          for (const c of results) {
             if (!side && s.pending && c.tool_use_id === s.pending.id) {
               if (at - s.pending.at > FORK_MS) { s.step = s.pending.before.step; s.sticky = s.pending.before.sticky; mark(s, at); }
               s.pending = null;
             }
-            if (!c.is_error) continue;
-            if (textOf(c.content).includes(REFUSED)) { run.interrupts++; if (t) t.interrupts++; continue; }
+            if (!c.is_error || refusedResult(c) || s.own.has(c.tool_use_id)) continue;
             run.errors++;
             if (t) t.errors++;
             if (r) { r.errors++; h.errors++; }
@@ -451,6 +458,7 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
         }
         return;
       }
+      stops.goesOn();
       const u = o.message?.usage;
       const id = o.message?.id;
       const model = typeof o.message?.model === 'string' && !o.message.model.startsWith('<') ? o.message.model.slice(0, 60) : null;
@@ -481,6 +489,8 @@ export function collectUsage(files, sinceMs, projectOf = (cwd) => (cwd ? path.ba
         const loaded = serverOfTool(c.name);
         if (loaded) s.ctx.calls.set(loaded, (s.ctx.calls.get(loaded) ?? 0) + 1);
         if (skillName) s.ctx.uses.set(skillName, (s.ctx.uses.get(skillName) ?? 0) + 1);
+        // Answering ClaudeQL is not the team's work: its tokens are counted, the call and its errors are not.
+        if (ownTool(c.name)) { s.own.add(c.id); continue; }
         // A skill call that opens a run is counted after the run exists. ClaudeQL's own skills are not the team's work.
         const own = ownSkill(skillName);
         const opening = !side && skillName && !own;

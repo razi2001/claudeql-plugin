@@ -16,6 +16,8 @@ export function openTicket(data) {
 }
 export const readTicket = (ticket) => (ticket ? readJsonFile(fileOf(ticket), null) : null);
 export const markAnswered = (ticket, t) => writeJsonFile(fileOf(ticket), { ...t, answered: true });
+/** Some questions have no answer yet. saved: the ids of the ones that do. */
+export const markPartial = (ticket, t, saved) => writeJsonFile(fileOf(ticket), { ...t, saved });
 export const closeTicket = (ticket) => fs.rmSync(fileOf(ticket), { force: true });
 
 /** Removes tickets older than a day, from stops that never came back. */

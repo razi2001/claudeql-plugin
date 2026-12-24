@@ -10,8 +10,10 @@ import { fileURLToPath } from 'node:url';
 export const HOME = process.env.CLAUDEQL_HOME ?? path.join(os.homedir(), '.claudeql');
 export const STATE_DIR = path.join(HOME, 'sessions');
 
+/** The text of a file without its byte order mark: Claude Code reads a settings file that starts with one. */
+export const readText = (file) => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
 export function readJsonFile(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+  try { return JSON.parse(readText(file)); } catch { return fallback; }
 }
 export function writeJsonFile(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -32,10 +34,13 @@ export function cloudCopyOnMachine() {
   return !!readJsonFile(process.env.CLAUDEQL_CLOUD_FILE ?? CLOUD_FILE, null) && process.env.CLAUDE_CODE_REMOTE !== 'true';
 }
 
-/** The server and token of Claude Code's settings: its env first, then the settings file. */
+/** Where Claude Code's own settings may be: its config folder when one is set, then the usual one. */
+export const settingsFiles = () => (process.env.CLAUDEQL_SETTINGS ? [process.env.CLAUDEQL_SETTINGS]
+  : [...new Set([process.env.CLAUDE_CONFIG_DIR, path.join(os.homedir(), '.claude')].filter(Boolean).map((d) => path.join(d, 'settings.json')))]);
+/** The server and token of Claude Code's settings: its env first, then the first settings file that has them. */
 function settingsEnv() {
   // The tool's process may not get Claude Code's settings env: read the same keys from the settings file then.
-  const file = readJsonFile(process.env.CLAUDEQL_SETTINGS ?? path.join(os.homedir(), '.claude', 'settings.json'), {})?.env ?? {};
+  const file = settingsFiles().map((f) => readJsonFile(f, {})?.env).find((e) => e?.CLAUDEQL_URL || e?.CLAUDEQL_TOKEN) ?? {};
   return (k) => process.env[`CLAUDEQL_${k}`] || file[`CLAUDEQL_${k}`] || '';
 }
 const VALID_URL = /^https?:\/\/[^\s/]+/i;
@@ -68,10 +73,21 @@ export function setupProblem() {
 /** A short name for one server and token: what was sent to one is not what another has. */
 export const targetOf = (cfg) => crypto.createHash('sha256').update(`${cfg.url}\n${cfg.token}`).digest('hex').slice(0, 16);
 
+/** Refusals that are about the size or the shape of what was sent, whoever says so: a server, or a gateway before it. */
+export const TOO_LARGE = [413, 414, 422, 431];
+/** The address to set instead, when CLAUDEQL_URL answers with a redirect. */
+function redirectedTo(cfg, route, location) {
+  try {
+    const u = new URL(location, `${cfg.url}${route}`);
+    const at = route.split('?')[0];
+    return `${u.origin}${u.pathname.endsWith(at) ? u.pathname.slice(0, -at.length) : ''}`;
+  } catch { return null; }
+}
 /**
  * gzip: the body goes compressed, for one that is too large as it is.
  * An error carries the HTTP status; network: true when the server was not reached or did not answer in time;
- * status 'bad-reply' when it answered 2xx with something that is not ClaudeQL's (an HTML page, a cut-off body).
+ * status 'bad-reply' when something that is not ClaudeQL answered: an HTML page, a cut-off body, a redirect, or a refusal
+ * without ClaudeQL's own { error }, such as the 403 of a company proxy. Only ClaudeQL itself can refuse a task.
  */
 export async function call(cfg, method, route, body, timeoutMs = 4000, { gzip = false } = {}) {
   let res;
@@ -79,6 +95,8 @@ export async function call(cfg, method, route, body, timeoutMs = 4000, { gzip = 
   try {
     res = await fetch(`${cfg.url}${route}`, {
       method,
+      // A redirect to another origin would drop the token, and turn a POST into a GET.
+      redirect: 'manual',
       headers: { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json', ...(gzip && body ? { 'content-encoding': 'gzip' } : {}) },
       body: body ? (gzip ? zlib.gzipSync(JSON.stringify(body)) : JSON.stringify(body)) : undefined,
       signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
@@ -90,8 +108,18 @@ export async function call(cfg, method, route, body, timeoutMs = 4000, { gzip = 
   let data = null;
   try { data = JSON.parse(raw); } catch {}
   const isObject = data && typeof data === 'object' && !Array.isArray(data);
-  if (!res.ok) throw Object.assign(new Error((isObject && typeof data.error === 'string' && data.error) || `HTTP ${res.status}`), { status: res.status });
-  if (!isObject) throw Object.assign(new Error(`${cfg.url} did not answer as ClaudeQL does: check CLAUDEQL_URL`), { status: 'bad-reply' });
+  const notOurs = () => new Error(`${cfg.url} did not answer as ClaudeQL does: check CLAUDEQL_URL`);
+  if (res.status >= 300 && res.status < 400) {
+    const to = redirectedTo(cfg, route, res.headers.get('location') ?? '');
+    throw Object.assign(to ? new Error(`CLAUDEQL_URL redirects to ${to}: use that address`) : notOurs(), { status: 'bad-reply', redirect: to });
+  }
+  if (!res.ok) {
+    const said = isObject && typeof data.error === 'string' && data.error;
+    if (!said && res.status < 500 && !TOO_LARGE.includes(res.status)) throw Object.assign(notOurs(), { status: 'bad-reply' });
+    throw Object.assign(new Error(said || `HTTP ${res.status}`), { status: res.status });
+  }
+  if (!isObject) throw Object.assign(notOurs(), { status: 'bad-reply' });
+  noteContact(targetOf(cfg));
   return data;
 }
 
@@ -174,7 +202,7 @@ export async function replayAnswers(cfg, to, left, { now = Date.now() } = {}) {
     const ms = Math.min(2000, left());
     if (ms < 400) break;
     try { await sendFile(cfg, file, a.payload, ms); sent++; } catch (e) {
-      if (e.network || e.status === 'bad-reply' || e.status >= 500) break;
+      if (stopsRound(e)) break;
     }
   }
   return sent;
@@ -184,13 +212,29 @@ export async function replayAnswers(cfg, to, left, { now = Date.now() } = {}) {
 // After a timeout or a network error, the hooks leave the server alone for a while: a session never waits for it at every stop.
 const BACKOFF = path.join(HOME, 'backoff.json');
 export const BACKOFF_MS = 10 * 60000;
+/** True when `at` was less than `ms` ago. A time ahead of now is from a clock that was wrong: it holds nothing back. */
+export const within = (at, ms, now = Date.now()) => Number.isFinite(at) && now >= at && now - at < ms;
 /** True while the hooks leave this server and token alone. */
-export const backingOff = (to, now = Date.now()) => { const b = readJsonFile(BACKOFF, null); return b?.to === to && b.until > now; };
+export const backingOff = (to, now = Date.now()) => { const b = readJsonFile(BACKOFF, null); return b?.to === to && within(b.until - BACKOFF_MS, BACKOFF_MS, now); };
 /** Called with an error of call(): a server that was not reached, or did not answer in time, is left alone for a while. */
 export function noteFailure(to, e) {
   if (!e?.network) return;
-  try { writeJsonFile(BACKOFF, { to, until: Date.now() + BACKOFF_MS }); } catch {}
+  const b = readJsonFile(BACKOFF, null);
+  // since: the first failure of this row, until the server answers again.
+  try { writeJsonFile(BACKOFF, { to, until: Date.now() + BACKOFF_MS, since: b?.to === to && b.since <= Date.now() ? b.since : Date.now() }); } catch {}
 }
+/** The server answered: it is not away. A pause that runs goes on, as a slow server answers too. */
+function noteContact(to) {
+  const b = readJsonFile(BACKOFF, null);
+  if (b?.to === to && b.since) { try { writeJsonFile(BACKOFF, { to, until: b.until }); } catch {} }
+}
+/** Since when this server was not reached, when that is a day or more ago; else null. */
+export function awaySince(to, now = Date.now()) {
+  const b = readJsonFile(BACKOFF, null);
+  return b?.to === to && b.since && now - b.since >= 86400000 ? b.since : null;
+}
+/** An error that says nothing about the one thing sent: the server is away, busy, or not ClaudeQL. The rest waits for a later hook. */
+export const stopsRound = (e) => Boolean(e?.network) || e?.status === 'bad-reply' || e?.status >= 500 || [404, 408, 425, 429].includes(e?.status);
 
 // ---------- notices ----------
 const NOTICES = path.join(HOME, 'notice.json');
@@ -201,7 +245,7 @@ const NOTICES = path.join(HOME, 'notice.json');
 export function mayNotice(key, { every = 86400000, version = null, now = Date.now() } = {}) {
   const seen = readJsonFile(NOTICES, {}) ?? {};
   const last = seen[key];
-  if (last && (version != null ? last.version === version : now - (last.at ?? 0) < every)) return false;
+  if (last && (version != null ? last.version === version : within(last.at ?? 0, every, now))) return false;
   try { writeJsonFile(NOTICES, { ...seen, [key]: { at: now, ...(version != null ? { version } : {}) } }); } catch { return false; }
   return true;
 }

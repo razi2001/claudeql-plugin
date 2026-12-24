@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 // Sends this machine's usage per day. The hook starts it in the background at session start and at the end of a task,
 // so a session never waits for it. The first time it sends the last 30 days. After that, at most every ten minutes:
-// today, the days since the last send, and the day
-// before, which was not over when it was sent. A new server or token starts over, so a machine that moves to another
-// workspace sends its 30 days there too. Any failure ends quietly, and is tried again after ten minutes.
+// today, the days since the last send, and the day before, which was not over when it was sent. At the end of a session it
+// sends what is left. A new server or token starts over, so a machine that moves to another workspace sends its 30 days
+// there too. Any failure ends quietly, and is tried again after ten minutes.
 // What it keeps in ~/.claudeql: machine (this machine's id, written before the first scan), usage.json (what was sent, per
-// server and token), usage.lock (one sender at a time) and projects.json (the project of each working folder).
+// server and token), routines-sent.json (which list of cloud routines was sent), usage.lock (one sender at a time) and projects.json (the project of each working folder).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { config, call, targetOf, readJsonFile, writeJsonFile, HOME } from '../lib/client.mjs';
+import { config, call, targetOf, readJsonFile, writeJsonFile, within, backingOff, HOME } from '../lib/client.mjs';
 import { transcriptsRoot, listTranscripts, collectUsage, connectorNames, dayOf, dayStart, scheduledTasks } from '../lib/usage.mjs';
 import { projectNames } from '../lib/project.mjs';
+import { useProxy } from '../lib/proxy.mjs';
 import { readTranscript } from '../lib/core.mjs';
-import { routineByPrompt, readCloudRoutines, readCloudSetupAt } from '../lib/routines.mjs';
+import { routineByPrompt, readCloudRoutines, cloudSetupAt } from '../lib/routines.mjs';
+
+useProxy();
 
 const FILE = path.join(HOME, 'usage.json');
 const MACHINE = path.join(HOME, 'machine');
@@ -26,7 +29,9 @@ const EVERY_SHORT = 120000;
 // What a send holds. A machine that last sent an older shape sends its 30 days again, so the new parts reach the days already sent.
 // 6: a routine's run counts on its first day, forked and side-note lines are the session's, context scale per session. The
 // server replaces the days a higher shape sends, even with fewer tokens.
-const SHAPE = 6;
+// 7: one Esc is one stop, ClaudeQL's own tools are not counted, Claude Code's own commands are no skills, a session's project is
+// that of its first folder, and a fork's copied lines are the first session's.
+const SHAPE = 7;
 // A cloud session lives in a machine that is thrown away after the run: it sends every time, and only its own days.
 const ROUTINE = (process.env.CLAUDEQL_ROUTINE ?? '').trim().slice(0, 80) || null;
 const SHORT_LIVED = Boolean(ROUTINE) || process.env.CLAUDEQL_SHORT_LIVED === '1' || process.env.CLAUDE_CODE_REMOTE === 'true';
@@ -76,7 +81,23 @@ async function lock(wait = 0) {
   }
 }
 
-/** What was sent where: { machine, targets: { <server and token>: { sentDay, sentAt, shape, failedAt } } }. An older file held one target. */
+/**
+ * The person's cloud routines, as Claude listed them in ~/.claudeql/routines.json, when that list is newer than the last one
+ * sent here. It does not wait for the usage: the person who just set them up looks for them now.
+ */
+const ROUTINES = path.join(HOME, 'routines.json');
+const ROUTINES_SENT = path.join(HOME, 'routines-sent.json');
+async function sendRoutines(cfg, to, always = false) {
+  const clouds = readCloudRoutines(HOME); // takes the prompts out of the file
+  if (!clouds) return;
+  const at = fs.statSync(ROUTINES).mtimeMs;
+  if (!always && readJsonFile(ROUTINES_SENT, {})?.[to] === at) return;
+  // setupAt: only for a copy that sends to this server with this token. A copy made for another one is not set up here.
+  await call(cfg, 'POST', '/api/v1/routines', { kind: 'cloud', routines: clouds, setupAt: cloudSetupAt(HOME, to) }, 8000);
+  writeJsonFile(ROUTINES_SENT, { ...readJsonFile(ROUTINES_SENT, {}), [to]: at });
+}
+
+/** What was sent where: { machine, targets: { <server and token>: { sentDay, sentAt, shape, zone, failedAt } } }. An older file held one target. */
 function readState() {
   const saved = readJsonFile(FILE, {}) ?? {};
   const targets = saved.targets && typeof saved.targets === 'object' ? saved.targets
@@ -90,7 +111,11 @@ try {
   const to = cfg ? targetOf(cfg) : null;
   const now = Date.now();
   const today = dayOf(now);
+  // The end of a session sends what is left, even right after a send. On a computer a token that was refused still waits.
+  const ending = process.env.CLAUDEQL_USAGE_FORCE === 'end';
   const force = Boolean(process.env.CLAUDEQL_USAGE_FORCE);
+  // The name of the time zone, not its offset: summer time is no journey.
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
   const every = SHORT_LIVED ? EVERY_SHORT : EVERY;
   // Sent somewhere else before: the day it was sent does not count here. Each server and token has its own state.
   const due = () => {
@@ -98,10 +123,13 @@ try {
     const t = targets[to] ?? {};
     const state = t.shape === SHAPE ? t : {};
     // A send that failed, such as with a revoked token, is not tried again at every stop.
-    const wait = !force && now - (t.failedAt ?? 0) < (t.refused ? REFUSED_MS : every);
-    return { saved, targets, state, go: !wait && (state.sentDay !== today || now - (state.sentAt ?? 0) >= every || force) };
+    const wait = (!force || (ending && t.refused)) && within(t.failedAt ?? 0, t.refused ? REFUSED_MS : every, now);
+    return { saved, targets, state, go: !wait && (state.sentDay !== today || !within(state.sentAt ?? 0, every, now) || force)
+      // Another sender that began after this session ended has read all of it.
+      && !(ending && state.sentAt >= now) };
   };
-  if (cfg && due().go && (locked = await lock(force || SHORT_LIVED ? 5000 : 0))) {
+  if (cfg && !SHORT_LIVED && !backingOff(to)) await sendRoutines(cfg, to).catch(() => {});
+  if (cfg && due().go && (locked = await lock(ending ? 30000 : force || SHORT_LIVED ? 5000 : 0))) {
     // Another sender may have finished while this one waited for its turn.
     const { saved, targets, state, go } = due();
     // A cloud session that is resumed in a new machine keeps its id, so what it sends again replaces what it sent.
@@ -112,7 +140,9 @@ try {
       try {
         const oldest = dayStart(now, DAYS - 1);
         const sent = state.sentDay ? new Date(`${state.sentDay}T00:00:00`).getTime() : NaN;
-        const from = SHORT_LIVED ? dayStart(now, 1) : Number.isFinite(sent) ? Math.max(oldest, dayStart(sent, 1)) : oldest;
+        // Another time zone cuts the days elsewhere: they are all sent again, and the server takes them as they are now.
+        const moved = !SHORT_LIVED && Boolean(state.zone && zone && state.zone !== zone);
+        const from = SHORT_LIVED ? dayStart(now, 1) : Number.isFinite(sent) && !moved ? Math.max(oldest, dayStart(sent, 1)) : oldest;
         const names0 = projectNames();
         const files = listTranscripts(transcriptsRoot(), from);
         // A cloud run with no CLAUDEQL_ROUTINE is named by its opening prompt.
@@ -125,8 +155,7 @@ try {
         if (!cloud) {
           const tasks = scheduledTasks(path.join(path.dirname(transcriptsRoot()), 'scheduled-tasks'));
           if (tasks) await call(cfg, 'POST', '/api/v1/routines', { kind: 'scheduled', routines: tasks }, 8000).catch(() => {});
-          const clouds = readCloudRoutines(HOME);
-          if (clouds) await call(cfg, 'POST', '/api/v1/routines', { kind: 'cloud', routines: clouds, setupAt: readCloudSetupAt(HOME) }, 8000).catch(() => {});
+          await sendRoutines(cfg, to, true).catch(() => {});
         }
         const fromDay = dayOf(from);
         // Only the names of connectors that were used, or that sat in a session's context.
@@ -146,7 +175,7 @@ try {
           };
           if (list.length > MAX_ROWS && days.length > 1) return halves();
           // tz: this machine's minutes ahead of UTC, so the server can put what Claude Code's telemetry reports on the machine's day.
-          const body = { machine, shape: SHAPE, from: a, to: b, tz: -new Date().getTimezoneOffset(), mcp_names: names, rows: list, runs: runList };
+          const body = { machine, shape: SHAPE, ...(moved ? { replace: true } : {}), from: a, to: b, tz: -new Date().getTimezoneOffset(), mcp_names: names, rows: list, runs: runList };
           const ms = () => Math.min(30000, DEADLINE - Date.now());
           let res;
           try {
@@ -179,7 +208,8 @@ try {
           if (!mine.length && !slices[0].length && b !== today) continue;
           for (let i = 0; i < slices.length; i++) await post(a, b, i ? [] : mine, slices[i]);
         }
-        keep({ sentDay: today, sentAt: now, shape: SHAPE });
+        // A send with nothing in it starts no wait: the first task of a new machine goes out when it ends.
+        keep({ sentDay: today, sentAt: rows.length ? now : 0, shape: SHAPE, zone });
       } catch (e) {
         keep({ ...state, failedAt: now, refused: e?.status === 401 || e?.status === 403 });
         throw e;

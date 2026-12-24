@@ -6,7 +6,7 @@ The part of [ClaudeQL](https://app.claudeql.com) that runs on a developer's mach
 
 The quick way: in ClaudeQL, click **Connect Claude Code** (on the first run, or in Settings, Machines). It opens Claude Code with the setup typed in. The same prompt also sets up your cloud routines (below).
 
-By hand: merge this into `~/.claude/settings.json`, with the token ClaudeQL gives you, then restart Claude Code. It installs the plugin when it starts.
+By hand: merge this into `~/.claude/settings.json`, with the token ClaudeQL gives you, then restart Claude Code and open a second new session: the first one installs the plugin. It needs Node 22 or later on your PATH.
 
 ```json
 {
@@ -18,6 +18,10 @@ By hand: merge this into `~/.claude/settings.json`, with the token ClaudeQL give
 ```
 
 `autoUpdate` keeps the plugin current. The `permissions` line is optional: it lets the agent answer and read your data without a permission question each time. Saving a board or a campaign still asks.
+
+ClaudeQL's own setup also sends Claude Code's cost counter, with seven telemetry keys. If your settings already have an `OTEL_` key, keep yours and leave those out: cost is then estimated from tokens.
+
+Behind a proxy, set `HTTPS_PROXY` in your environment: the plugin uses it (Node 22.21 or 24, and later).
 
 ## Boards, campaigns and questions from Claude
 
@@ -37,7 +41,7 @@ They use eight data tools of the plugin: `query`, `runs`, `boards`, `save_board`
 - The agent's answers to your team's questions, with a theme.
 - Counts of each task: tool calls, errors, edits, commands, prompts, sub-agent tokens, tokens per model, minutes, and the skills and MCP servers used. With them: the session id, the project (its folder name, not its path), the models, and the routine or scheduled task that ran it.
 - When a task was asked questions: the tokens that answering took, so your team sees what asking costs.
-- Every 10 minutes while you work, usage per day, hour and project: tokens by model, sessions, active minutes, tool calls, skills, MCP servers (with the names of your claude.ai connectors) and routines. The first send covers the last 30 days.
+- Every 10 minutes while you work, and when a session ends, usage per day, hour and project: tokens by model, sessions, active minutes, tool calls, skills, MCP servers (with the names of your claude.ai connectors) and routines. The first send covers the last 30 days.
 - What fills the context window before any work: the size of each part, the names of the MCP servers and skills loaded, and the names of the CLAUDE.md and memory files (their kind and file name, never their folder or text).
 - Your routines: the names of this machine's scheduled tasks and, when you set up the cloud, the name, schedule, id, state and last run of each cloud routine, with a fingerprint of its prompt (the prompt itself stays on the machine).
 - In a cloud session: the id of the claude.ai session, so ClaudeQL can tell which routine ran it.
@@ -46,7 +50,7 @@ File and command patterns of a campaign are matched on the machine: paths and co
 
 ## What is in here
 
-- `hooks/hooks.json`: two hooks, at session start and when the agent stops.
+- `hooks/hooks.json`: three hooks, at session start, when the agent stops and at session end.
 - `scripts/hook.mjs`: reads the task's counts and asks the questions that match.
 - `scripts/usage.mjs`: sends usage per day, in the background.
 - `scripts/mcp.mjs`: the tools the agent answers and reads your data through.
@@ -66,6 +70,15 @@ A campaign can watch routines too: `WHEN routine` for every routine, `WHEN routi
 - **Cloud routines** run on a machine that is thrown away after the run, and cloud sessions do not load the plugins of your computer. The setup prompt handles them: Claude runs `scripts/cloud-copy.mjs`, which makes a private copy of the plugin named `claudeql-cloud` that holds your server and token, saves that copy to your claude.ai account with the SavePlugin tool (it asks you once), then lists your cloud routines in ClaudeQL. Every cloud session then loads the copy. Keep it private: it holds your token. To set up the cloud alone later, use **Set up in Claude** next to Cloud routines in Settings, Machines.
 
 The cloud environment of a routine must reach your ClaudeQL server: with Network access set to Limited, add `api.claudeql.com` to its allowed domains.
+
+## Remove it
+
+Revoke the machine in ClaudeQL's Settings, Machines. It offers to clean up this computer with Claude. By hand:
+
+1. `claude plugin uninstall claudeql@claudeql`, then `claude plugin marketplace remove claudeql`.
+2. In `~/.claude/settings.json`, take out the `CLAUDEQL_` keys. If `OTEL_EXPORTER_OTLP_ENDPOINT` points at your ClaudeQL, also take out `CLAUDE_CODE_ENABLE_TELEMETRY` and the six `OTEL_` keys: uninstalling the plugin does not stop them.
+3. On claude.ai, remove the plugin `claudeql-cloud`.
+4. Delete the folder `~/.claudeql`.
 
 ## Licence
 

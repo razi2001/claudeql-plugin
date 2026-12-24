@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { targetOf, readJsonFile } from './client.mjs';
 
 /** A prompt's fingerprint: spaces folded, so a copy that wraps lines differently matches. Never the text. */
 export function promptFp(text) {
@@ -34,29 +35,62 @@ export function routineEntry(r) {
 export function readCloudRoutines(home) {
   const file = path.join(home, 'routines.json');
   let data;
-  try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  data = readJsonFile(file, null);
   const raw = Array.isArray(data) ? data : Array.isArray(data?.cloud) ? data.cloud : null;
   if (!raw) return null;
   const list = raw.map(routineEntry).filter(Boolean).slice(0, 200);
-  if (raw.some((r) => r && r.prompt != null)) writeCloudRoutines(home, list, data?.cloudSetupAt);
+  if (raw.some((r) => r && r.prompt != null)) writeCloudRoutines(home, list);
   return list;
 }
 
-/** When the cloud copy of the plugin was saved to claude.ai, from ~/.claudeql/routines.json (ISO), or null. */
-export function readCloudSetupAt(home) {
-  try {
-    const at = JSON.parse(fs.readFileSync(path.join(home, 'routines.json'), 'utf8'))?.cloudSetupAt;
-    return typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? new Date(at).toISOString() : null;
-  } catch { return null; }
+/** The folder scripts/cloud-copy.mjs makes the cloud copy in. */
+export const copyFolder = (home) => path.join(home, 'cloud-plugin');
+/** The server and token inside a cloud copy, as targetOf names them, or null. */
+export function copyTarget(folder) {
+  const c = readJsonFile(path.join(folder, 'cloud.json'), null);
+  return c?.url && c.token ? targetOf(c) : null;
+}
+/**
+ * The cloud copy of the plugin on claude.ai: { at, to, version }. at: when it was saved there (ISO, from routines.json), or null.
+ * to: the server and token it was made with, as targetOf names them; null when nothing says. version: the plugin it is a copy of, or null.
+ */
+export function readCloudSetup(home) {
+  const saved = readJsonFile(path.join(home, 'routines.json'), null);
+  const at = saved?.cloudSetupAt;
+  return {
+    at: typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? new Date(at).toISOString() : null,
+    to: typeof saved?.cloudSetupTo === 'string' ? saved.cloudSetupTo : copyTarget(copyFolder(home)),
+    version: readJsonFile(path.join(copyFolder(home), '.claude-plugin', 'plugin.json'), null)?.version ?? null,
+  };
+}
+/** When the cloud copy was saved, for the server and token `to`: null for a copy that still sends to another one. */
+export function cloudSetupAt(home, to) {
+  const s = readCloudSetup(home);
+  return s.at && (!s.to || s.to === to) ? s.at : null;
+}
+/**
+ * A new cloud copy was made for `to`. The date of the last save stays only when that one was made for the same server and token:
+ * otherwise the copy on claude.ai still sends elsewhere, until the new one is saved.
+ */
+export function noteCloudCopy(home, before, to) {
+  const file = path.join(home, 'routines.json');
+  const saved = readJsonFile(file, null);
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return;
+  const was = typeof saved.cloudSetupTo === 'string' ? saved.cloudSetupTo : before;
+  const { cloudSetupAt: at, ...rest } = saved;
+  writeWhole(file, { ...rest, ...(at && (!was || was === to) ? { cloudSetupAt: at } : {}), cloudSetupTo: to });
+}
+function writeWhole(file, value) {
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2));
+  fs.renameSync(`${file}.tmp`, file);
 }
 
-/** Keeps a list of cloud routines on this machine, with no prompt in it. */
-export function writeCloudRoutines(home, list, setupAt = readCloudSetupAt(home)) {
+/** Keeps a list of cloud routines on this machine, with no prompt in it. What is known of the cloud copy stays. */
+export function writeCloudRoutines(home, list) {
   try {
     fs.mkdirSync(home, { recursive: true });
-    const file = path.join(home, 'routines.json');
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify({ cloud: list.map(routineEntry).filter(Boolean), ...(setupAt ? { cloudSetupAt: setupAt } : {}) }, null, 2));
-    fs.renameSync(`${file}.tmp`, file);
+    const { at, to } = readCloudSetup(home);
+    writeWhole(path.join(home, 'routines.json'), { cloud: list.map(routineEntry).filter(Boolean), ...(at ? { cloudSetupAt: at, ...(to ? { cloudSetupTo: to } : {}) } : {}) });
   } catch {}
 }
 
