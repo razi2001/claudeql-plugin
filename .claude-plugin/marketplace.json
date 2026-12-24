@@ -1,0 +1,13 @@
+{
+  "name": "claudeql",
+  "owner": {
+    "name": "ClaudeQL"
+  },
+  "plugins": [
+    {
+      "name": "claudeql",
+      "source": "./plugin",
+      "description": "Sends your Claude Code usage to ClaudeQL, and runs your team's campaigns: your agents answer a few questions after the tasks that match."
+    }
+  ]
+}
